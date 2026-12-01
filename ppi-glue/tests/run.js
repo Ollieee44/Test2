@@ -166,6 +166,16 @@ async function main() {
     pair_chains_iptm: { 0: { 1: 0.66 } } }, "x.json");
   check("ipTM read from a score file", parsed.scores.iptm, 0.77);
   check("chain-pair ipTM read from a score file", parsed.scores.chainPairIptm, 0.66);
+  const merged = Predictions.collectConfidence("input_model_0.pdb", 3, [
+    { filename: "pae_input_model_0.npz", pae: mat, scores: {} },
+    { filename: "confidence_input_model_0.json", pae: null, scores: { iptm: 0.88, ptm: 0.9 } },
+    { filename: "confidence_input_model_3.json", pae: null, scores: { iptm: 0.15 } },
+  ]);
+  checkTrue("a model keeps both its PAE file and its score file",
+    merged && merged.pae && merged.scores.iptm === 0.88, merged ? merged.filename : "nothing matched");
+  checkTrue("another model's scores are not picked up",
+    merged && merged.scores.iptm !== 0.15);
+
   const matched = Predictions.matchConfidence("pred.model_idx_2.cif", 3, [
     { filename: "scores.model_idx_0.npz", pae: null, scores: {} },
     { filename: "scores.model_idx_2.npz", pae: mat, scores: {} },

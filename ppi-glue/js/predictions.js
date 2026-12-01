@@ -236,8 +236,36 @@
   }
 
   /**
-   * Match a confidence file to a structure. Tools name their files after the
-   * model, so the longest shared stem wins; a size check guards against
+   * Gather every confidence file belonging to one model and merge them.
+   *
+   * Boltz writes two files per model - pae_<name>.npz and
+   * confidence_<name>.json - so taking only the best match would drop the PAE
+   * or the scores depending on which filename happened to score higher.
+   */
+  function collectConfidence(structureName, nResidues, confidences) {
+    const matches = confidences
+      .map((c) => ({ c, score: matchScore(structureName, nResidues, c) }))
+      .filter((m) => m.score > 0)
+      .sort((x, y) => y.score - x.score);
+    if (!matches.length) return null;
+    const best = matches[0].score;
+    // keep everything that matches this model about as well as the best does
+    const kept = matches.filter((m) => m.score >= best - 10);
+    const merged = { pae: null, scores: {}, filenames: [] };
+    for (const { c } of kept) {
+      if (c.pae && !merged.pae && (!nResidues || c.pae.n === nResidues)) merged.pae = c.pae;
+      for (const [k, v] of Object.entries(c.scores || {})) {
+        if (merged.scores[k] === undefined) merged.scores[k] = v;
+      }
+      merged.filenames.push(c.filename);
+    }
+    merged.filename = merged.filenames.join(", ");
+    return merged;
+  }
+
+  /**
+   * Match a single confidence file to a structure. Tools name their files after
+   * the model, so the longest shared stem wins; a size check guards against
    * attaching a PAE matrix of the wrong length.
    */
   function matchConfidence(structureName, nResidues, confidences) {
@@ -260,7 +288,27 @@
     return best ? best.c : null;
   }
 
-  const api = { ingest, parseNpy, parseNpz, fromJSON, fromNpz, matchConfidence,
+  /** Score of one confidence file against one structure name. */
+  function matchScore(structureName, nResidues, c) {
+    const stem = structureName.replace(/\.(pdb|cif|mmcif|ent)$/i, "").toLowerCase();
+    const cstem = c.filename.replace(/\.(json|npz|npy)$/i, "").toLowerCase();
+    // strip the tool's prefix so "pae_x_model_0" lines up with "x_model_0"
+    const bare = cstem.replace(/^(pae|confidence|scores|summary_confidences|full_data)[_-]?/, "");
+    const a = stem.replace(/[^a-z0-9]/g, "");
+    const b = bare.replace(/[^a-z0-9]/g, "");
+    let overlap = 0;
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      if (a[i] === b[i]) overlap++; else break;
+    }
+    const ai = (stem.match(/(?:model|idx|rank|sample)[_-]?(\d+)/) || [])[1];
+    const bi = (bare.match(/(?:model|idx|rank|sample)[_-]?(\d+)/) || [])[1];
+    if (ai !== undefined && bi !== undefined && ai !== bi) return 0;   // different model
+    const indexMatch = ai !== undefined && ai === bi ? 50 : 0;
+    const sizeOk = !c.pae || !nResidues || c.pae.n === nResidues;
+    return overlap + indexMatch + (sizeOk ? 10 : -100);
+  }
+
+  const api = { ingest, parseNpy, parseNpz, fromJSON, fromNpz, matchConfidence, collectConfidence,
                 Matrix, matrixFromNested, matrixFromFlat, PAE_RE, STRUCT_RE };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.Predictions = api;

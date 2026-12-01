@@ -12,20 +12,52 @@
   /* Well-characterised molecules that stabilise a protein-protein interface,
      used as starting points for similarity searching. Looked up by name at run
      time so the structures come from PubChem rather than being transcribed. */
+  /* Molecules known to stabilise a protein-protein interface, used as
+     precedent for similarity searching and as a sanity check on the size
+     filter. Properties were taken from PubChem and are embedded rather than
+     fetched: PubChem rate-limits bursts and answers a dozen quick lookups with
+     503, which would leave this list empty exactly when it is wanted. Each
+     entry carries its PubChem CID so the values can be checked. */
   const GLUE_CHEMOTYPES = [
-    { name: "lenalidomide", query: "lenalidomide", system: "CRBN-DDB1 → IKZF1/3", note: "immunomodulatory imide (IMiD); glutarimide binds CRBN, the rest recruits the neosubstrate" },
-    { name: "pomalidomide", query: "pomalidomide", system: "CRBN → IKZF1/3, SALL4", note: "IMiD" },
-    { name: "thalidomide", query: "thalidomide", system: "CRBN → SALL4, p63", note: "the original IMiD" },
-    { name: "rapamycin", query: "rapamycin", system: "FKBP12 → mTOR FRB", note: "macrocycle; bivalent-looking but a true glue" },
-    { name: "tacrolimus (FK506)", query: "tacrolimus", system: "FKBP12 → calcineurin", note: "macrolide" },
-    { name: "cyclosporin A", query: "cyclosporin A", system: "cyclophilin A → calcineurin", note: "cyclic peptide" },
-    { name: "indisulam", query: "indisulam", system: "DCAF15 → RBM39", note: "aryl sulfonamide 'splicing inhibitor'" },
-    { name: "fusicoccin A", query: "fusicoccin A", system: "14-3-3 → H+-ATPase", note: "diterpene glucoside" },
-    { name: "abscisic acid", query: "abscisic acid", system: "PYL → PP2C", note: "plant hormone acting as a glue" },
-    { name: "indole-3-acetic acid", query: "indole-3-acetic acid", system: "TIR1 → Aux/IAA", note: "auxin; very small glue" },
-    { name: "BI-3802", query: "BI-3802", system: "BCL6 polymerisation", note: "induces BCL6 self-association" },
-    { name: "asciminib", query: "asciminib", system: "BCR-ABL1 myristoyl pocket", note: "stabilises an autoinhibited conformation" },
+    { name: "lenalidomide", cid: 216326, system: "CRBN-DDB1 \u2192 IKZF1/3", note: "immunomodulatory imide; the glutarimide binds CRBN, the rest recruits the neosubstrate",
+      smiles: "C1CC(=O)NC(=O)C1N2CC3=C(C2=O)C=CC=C3N",
+      mw: 259.26, logp: -0.5, tpsa: 92.5, hbd: 2, hba: 4, rotatable: 1, heavyAtoms: 19 },
+    { name: "pomalidomide", cid: 134780, system: "CRBN \u2192 IKZF1/3, SALL4", note: "IMiD",
+      smiles: "C1CC(=O)NC(=O)C1N2C(=O)C3=C(C2=O)C(=CC=C3)N",
+      mw: 273.24, logp: 0.2, tpsa: 110, hbd: 2, hba: 5, rotatable: 1, heavyAtoms: 20 },
+    { name: "thalidomide", cid: 5426, system: "CRBN \u2192 SALL4, p63", note: "the original IMiD",
+      smiles: "C1CC(=O)NC(=O)C1N2C(=O)C3=CC=CC=C3C2=O",
+      mw: 258.23, logp: 0.3, tpsa: 83.6, hbd: 1, hba: 4, rotatable: 1, heavyAtoms: 19 },
+    { name: "rapamycin", cid: 5284616, system: "FKBP12 \u2192 mTOR FRB", note: "macrocycle; the textbook glue",
+      smiles: "C[C@@H]1CC[C@H]2C[C@@H](/C(=C/C=C/C=C/[C@H](C[C@H](C(=O)[C@@H]([C@@H](/C(=C/[C@H](C(=O)C[C@H](OC(=O)[C@@H]3CCCCN3C(=O)C(=O)[C@@]1(O2)O)[C@H](C)C[C@@H]4CC[C@H]([C@@H](C4)OC)O)C)/C)O)OC)C)C)/C)OC",
+      mw: 914.2, logp: 6, tpsa: 195, hbd: 3, hba: 13, rotatable: 6, heavyAtoms: 65 },
+    { name: "tacrolimus (FK506)", cid: 445643, system: "FKBP12 \u2192 calcineurin", note: "macrolide",
+      smiles: "C[C@@H]1C[C@@H]([C@@H]2[C@H](C[C@H]([C@@](O2)(C(=O)C(=O)N3CCCC[C@H]3C(=O)O[C@@H]([C@@H]([C@H](CC(=O)[C@@H](/C=C(/C1)\\C)CC=C)O)C)/C(=C/[C@@H]4CC[C@H]([C@@H](C4)OC)O)/C)O)C)OC)OC",
+      mw: 804, logp: 2.7, tpsa: 178, hbd: 3, hba: 12, rotatable: 7, heavyAtoms: 57 },
+    { name: "cyclosporin A", cid: 5284373, system: "cyclophilin A \u2192 calcineurin", note: "cyclic peptide, and highly flexible",
+      smiles: "CC[C@H]1C(=O)N(CC(=O)N([C@H](C(=O)N[C@H](C(=O)N([C@H](C(=O)N[C@H](C(=O)N[C@@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N([C@H](C(=O)N1)[C@@H]([C@H](C)C/C=C/C)O)C)C(C)C)C)CC(C)C)C)CC(C)C)C)C)C)CC(C)C)C)C(C)C)CC(C)C)C)C",
+      mw: 1202.6, logp: 7.5, tpsa: 279, hbd: 5, hba: 12, rotatable: 15, heavyAtoms: 85 },
+    { name: "indisulam", cid: 216468, system: "DCAF15 \u2192 RBM39", note: "aryl sulfonamide",
+      smiles: "C1=CC2=C(C(=C1)NS(=O)(=O)C3=CC=C(C=C3)S(=O)(=O)N)NC=C2Cl",
+      mw: 385.8, logp: 1.8, tpsa: 139, hbd: 3, hba: 6, rotatable: 4, heavyAtoms: 24 },
+    { name: "fusicoccin A", cid: 447573, system: "14-3-3 \u2192 H+-ATPase", note: "diterpene glucoside",
+      smiles: "C[C@@H]1[C@@H]\\2CC[C@@H](/C2=C/[C@]3([C@H](CC(=C3[C@H]([C@@H]1O)O[C@@H]4[C@@H]([C@H]([C@@H]([C@H](O4)COC(C)(C)C=C)O)OC(=O)C)O)[C@H](C)COC(=O)C)O)C)COC",
+      mw: 680.8, logp: 1, tpsa: 170, hbd: 4, hba: 12, rotatable: 14, heavyAtoms: 48 },
+    { name: "abscisic acid", cid: 5280896, system: "PYL \u2192 PP2C", note: "plant hormone acting as a glue",
+      smiles: "CC1=CC(=O)CC([C@]1(/C=C/C(=C\\C(=O)O)/C)O)(C)C",
+      mw: 264.32, logp: 1.6, tpsa: 74.6, hbd: 2, hba: 4, rotatable: 3, heavyAtoms: 19 },
+    { name: "indole-3-acetic acid", cid: 802, system: "TIR1 \u2192 Aux/IAA", note: "auxin; a very small glue",
+      smiles: "C1=CC=C2C(=C1)C(=CN2)CC(=O)O",
+      mw: 175.18, logp: 1.4, tpsa: 53.1, hbd: 2, hba: 2, rotatable: 2, heavyAtoms: 13 },
+    { name: "BI-3802", cid: 131632978, system: "BCL6 polymerisation", note: "induces BCL6 self-association",
+      smiles: "C[C@@H]1C[C@@H](CN(C1)C2=NC=C(C(=N2)NC3=CC4=C(C=C3)N(C(=O)C(=C4)OCC(=O)NC)C)Cl)C",
+      mw: 485, logp: 4, tpsa: 99.7, hbd: 2, hba: 7, rotatable: 6, heavyAtoms: 34 },
+    { name: "asciminib", cid: 72165228, system: "BCR-ABL1 myristoyl pocket", note: "stabilises an autoinhibited conformation",
+      smiles: "C1CN(C[C@@H]1O)C2=C(C=C(C=N2)C(=O)NC3=CC=C(C=C3)OC(F)(F)Cl)C4=CC=NN4",
+      mw: 449.8, logp: 3, tpsa: 103, hbd: 3, hba: 8, rotatable: 6, heavyAtoms: 31 },
   ];
+
+
 
   /**
    * Size envelope implied by a pocket.
@@ -177,18 +209,12 @@
   }
 
   /** Resolve the seed chemotypes to real structures and properties. */
-  async function loadChemotypes(onProgress) {
-    const out = [];
-    for (const c of GLUE_CHEMOTYPES) {
-      try {
-        const mol = await Sources.pubchemByName(c.query);
-        out.push(Object.assign(mol, { name: c.name, system: c.system, note: c.note, chemotype: true }));
-      } catch (e) {
-        out.push({ name: c.name, system: c.system, note: c.note, chemotype: true, error: e.message });
-      }
-      if (onProgress) onProgress(out.length, GLUE_CHEMOTYPES.length);
-    }
-    return out;
+  function loadChemotypes() {
+    return GLUE_CHEMOTYPES.map((c) => Object.assign({}, c, {
+      id: "CID " + c.cid, chemotype: true,
+      url: `https://pubchem.ncbi.nlm.nih.gov/compound/${c.cid}`,
+      source: "PubChem",
+    }));
   }
 
   /**

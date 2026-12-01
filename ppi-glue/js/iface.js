@@ -337,7 +337,50 @@
     return Math.round(v * f) / f;
   };
 
-  const api = { analyse, buriedSurface, chainSASA, flatten, pdockq, pdockq2, ipsae, lis,
+  /**
+   * How a ligand sits against two chains: which residues it touches on each,
+   * and how much surface it buries. A molecule can only act as a glue if it
+   * touches both.
+   */
+  function ligandContacts(ligand, chainA, chainB) {
+    const side = (chain) => {
+      const residues = [];
+      let nAtoms = 0;
+      chain.residues.forEach((r, k) => {
+        let min = Infinity;
+        for (const p of r.xyz) for (const q of ligand.xyz) {
+          const d = Geom.dist(p, q);
+          if (d < min) min = d;
+          if (d <= CONTACT) nAtoms++;
+        }
+        if (min <= CONTACT) residues.push({ index: k, seqid: r.seqid, resname: r.resname,
+                                            dist: Math.round(min * 100) / 100 });
+      });
+      return { chain: chain.name, residues, nResidues: residues.length, atomPairs: nAtoms };
+    };
+    const a = side(chainA), b = side(chainB);
+
+    // surface of the ligand buried by each chain, and by both together
+    const ligXYZ = ligand.xyz;
+    const ligR = ligand.elems.map((e) => Geom.vdw(e));
+    const q = ligXYZ.map((_, i) => i);
+    const alone = Geom.sasa(q, ligXYZ, ligR);
+    const fa = flatten(chainA), fb = flatten(chainB);
+    const withBoth = Geom.sasa(q, ligXYZ.concat(fa.xyz, fb.xyz), ligR.concat(fa.radii, fb.radii));
+    const sum = (arr) => arr.reduce((x, y) => x + y, 0);
+    const free = sum(Array.from(alone));
+    const bound = sum(Array.from(withBoth));
+    return {
+      A: a.nResidues, B: b.nResidues, detail: { A: a, B: b },
+      bridging: a.nResidues > 0 && b.nResidues > 0,
+      ligandSASAFree: Math.round(free * 10) / 10,
+      ligandSASABound: Math.round(bound * 10) / 10,
+      ligandBuriedFraction: free > 0 ? Math.round((1 - bound / free) * 1000) / 1000 : null,
+    };
+  }
+
+  const api = { analyse, buriedSurface, chainSASA, flatten, ligandContacts,
+                pdockq, pdockq2, ipsae, lis,
                 verdict, CONTACT, HBOND, SALT, CLASH, DOCKQ_CB };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.Iface = api;

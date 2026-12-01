@@ -271,10 +271,58 @@
   }
   const num = (v) => (v === null || v === undefined || v === "" ? null : Number(v));
 
-  /** PubChem lookup by name, for turning a compound name into a SMILES string. */
+  /* PubChem asks for no more than five requests a second and answers a burst
+     with 503 PUGREST.ServerBusy, so calls are spaced and retried. */
+  let pubchemChain = Promise.resolve();
+  const PUBCHEM_GAP = 260;
+
+  function pubchemQueue(fn) {
+    const run = pubchemChain.then(async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { return await fn(); }
+        catch (e) {
+          if (e.status !== 503 || attempt === 2) throw e;
+          await wait(700 * (attempt + 1));
+        }
+      }
+    });
+    pubchemChain = run.then(() => wait(PUBCHEM_GAP), () => wait(PUBCHEM_GAP));
+    return run;
+  }
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /**
+   * Find a compound by name in ChEMBL.
+   *
+   * This is the primary name resolver because ChEMBL answers cross-origin
+   * requests reliably, whereas PubChem frequently returns 503 PUGREST.ServerBusy
+   * to browsers and cannot be depended on.
+   */
+  async function chemblByName(name) {
+    const q = String(name || "").trim();
+    if (!q) throw new Error("no compound name given");
+    const url = `${CHEMBL}molecule/search?q=${encodeURIComponent(q)}&format=json&limit=5`;
+    const d = await getJSON(url, "cbn:" + q.toLowerCase());
+    const mols = (d.molecules || []).map(chemblMolecule).filter((m) => m.smiles);
+    if (!mols.length) throw new Error(`ChEMBL has no compound called "${q}"`);
+    // prefer an exact name match over the search engine's first guess
+    const exact = mols.find((m) => (m.name || "").toLowerCase() === q.toLowerCase());
+    return exact || mols[0];
+  }
+
+  /** Resolve a compound name through whichever service answers. */
+  async function resolveCompound(name) {
+    try { return await chemblByName(name); }
+    catch (chemblError) {
+      try { return await pubchemByName(name); }
+      catch (pubchemError) { throw chemblError; }
+    }
+  }
+
+  /** PubChem lookup by name. Kept as a fallback: it rate-limits browsers hard. */
   async function pubchemByName(name) {
     const url = `${PUBCHEM}compound/name/${encodeURIComponent(name)}/property/SMILES,MolecularWeight,XLogP,TPSA,HBondDonorCount,HBondAcceptorCount,RotatableBondCount,HeavyAtomCount/JSON`;
-    const d = await getJSON(url, "pc:" + name.toLowerCase());
+    const d = await pubchemQueue(() => getJSON(url, "pc:" + name.toLowerCase()));
     const p = (d.PropertyTable && d.PropertyTable.Properties && d.PropertyTable.Properties[0]) || null;
     if (!p) throw new Error("PubChem has no compound by that name");
     return {
@@ -290,7 +338,8 @@
     normalisePdbId, PDB_ID,
     fetchEntryFile, fetchEntryInfo, entityForChain, searchPDB, searchComplexes,
     fetchUniProt, fetchAlphaFold, fetchLigandSDF, fetchLigandInfo,
-    chemblSimilar, chemblSubstructure, chemblByProperties, pubchemByName,
+    chemblSimilar, chemblSubstructure, chemblByProperties,
+    chemblByName, resolveCompound, pubchemByName,
     getText, getJSON,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
