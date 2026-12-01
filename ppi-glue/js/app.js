@@ -1376,7 +1376,8 @@
     main.appendChild(el("section.card", [
       el("h2", "Your input"),
       el("p", [
-        "Open ", el("a", { href: service.url, target: "_blank", rel: "noopener" }, service.label),
+        el("a", { href: service.url, target: "_blank", rel: "noopener" },
+           service.linkText || `Open ${service.label}`),
         ", then use what follows. ",
         cf.ligands.length && !service.ligands
           ? el("strong", "This service cannot take your small molecule, so the input below is the two proteins only.")

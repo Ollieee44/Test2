@@ -25,8 +25,10 @@ your own, or paste a local SMILES list that never leaves the page.
 ligand RMSD and DockQ.
 
 **Hand off the folding.** A browser cannot run a folding model, so the co-fold page builds the
-input — Boltz-2 YAML plus a ready-to-run Colab cell, or AlphaFold Server / ColabFold input — and
-the results come back here for analysis, pose clustering and ternary-complex scoring.
+input — Boltz-2 YAML plus a self-contained Colab cell, or AlphaFold Server / ColabFold input — and
+the results come back here for analysis, pose clustering and ternary-complex scoring. When a
+ligand is included the cell folds the pair both with and without it, because that ligand-free
+control is what makes a ternary model readable.
 
 ## Running it
 

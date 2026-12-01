@@ -7,7 +7,10 @@
 (function (root) {
   "use strict";
 
-  const COLAB_BOLTZ = "https://colab.research.google.com/github/sokrypton/ColabFold/blob/main/boltz/boltz2.ipynb";
+  /* A blank notebook, deliberately: the generated cell installs Boltz, writes
+     the input and runs it by itself, so it does not depend on a third-party
+     notebook staying where it is. */
+  const COLAB_BOLTZ = "https://colab.research.google.com/#create=true";
   const COLAB_COLABFOLD = "https://colab.research.google.com/github/sokrypton/ColabFold/blob/main/AlphaFold2.ipynb";
   const AF_SERVER = "https://alphafoldserver.com/";
   const HF_BOLTZ = "https://huggingface.co/spaces/boltz-community/boltz-2";
@@ -15,10 +18,12 @@
   const SERVICES = [
     {
       key: "boltz-colab", label: "Boltz-2 on Google Colab", url: COLAB_BOLTZ,
-      ligands: true, free: true,
-      needs: "a Google account; the free GPU is time-limited and queues at busy times",
+      ligands: true, free: true, linkText: "Open a blank Colab notebook",
+      needs: "a Google account, and a GPU runtime (Runtime \u2192 Change runtime type \u2192 T4 GPU). " +
+             "The free tier is time-limited and queues at busy times.",
       terms: "Boltz-2 is MIT licensed. Colab's free tier is for interactive use.",
-      what: "Protein + protein + arbitrary SMILES. The only free route that can model your glue compounds.",
+      what: "Protein + protein + arbitrary SMILES. The only free route that can model your glue compounds. " +
+            "The cell below is self-contained: it installs Boltz, runs the job and downloads the results.",
     },
     {
       key: "boltz-hf", label: "Boltz-2 on Hugging Face", url: HF_BOLTZ,
@@ -104,25 +109,62 @@
     };
   }
 
-  /** A self-contained Colab cell: installs Boltz, writes the input, runs it, zips the output. */
+  /**
+   * A self-contained Colab cell: installs Boltz, writes the input, runs every
+   * seed and downloads the results.
+   *
+   * When a ligand is present it also folds the two proteins on their own. That
+   * ligand-free control is what makes the ternary model interpretable: without
+   * it there is nothing to compare against, and "the ligand touches both
+   * chains" says little on its own. The analysis page looks for both in the
+   * same import.
+   */
   function colabCell(spec, opts) {
     opts = opts || {};
-    const yaml = boltzYAML(Object.assign({}, spec,
-      { useMSAServer: spec.useMSAServer !== undefined ? spec.useMSAServer : opts.useMSAServer }));
-    const plan = samplingPlan(opts);
+    const useMSA = spec.useMSAServer !== undefined ? spec.useMSAServer : opts.useMSAServer;
+    const holo = Object.assign({}, spec, { useMSAServer: useMSA });
+    const hasLigand = (spec.ligands || []).length > 0;
+    const apo = Object.assign({}, holo, { ligands: [] });
+    const plan = samplingPlan(Object.assign({}, opts, { useMSAServer: useMSA }));
+    const Q = "'''";
+
     const body = [
-      "# Boltz-2 co-folding - paste into one Google Colab cell and run.",
-      "# Runtime > Change runtime type > T4 GPU (or better) first.",
+      "# Boltz-2 co-folding. Paste this whole thing into one Google Colab cell and run it.",
+      "# FIRST: Runtime > Change runtime type > T4 GPU (or better), then Save.",
+      "# The first run downloads the model weights (a few GB), so it takes a while.",
+      "",
+      "import torch",
+      "assert torch.cuda.is_available(), (",
+      "    'No GPU attached. Runtime > Change runtime type > T4 GPU, then run this cell again.')",
+      "print('GPU:', torch.cuda.get_device_name(0))",
+      "",
       "!pip install -q boltz",
       "",
-      "yaml_text = '''" + yaml.trimEnd() + "\n'''",
-      "open('input.yaml', 'w').write(yaml_text)",
-      "print(yaml_text)",
-      "",
+      "complex_yaml = " + Q + boltzYAML(holo).trimEnd() + "\n" + Q,
+      "open('complex.yaml', 'w').write(complex_yaml)",
+      "print(complex_yaml)",
     ];
-    for (const cmd of plan.commands) body.push("!" + cmd);
-    body.push("", "# Collect everything the analysis page needs: structures, PAE and scores.",
-      "!zip -qr boltz_results.zip results_seed*",
+    if (hasLigand) {
+      body.push("",
+        "# The same two proteins without the ligand: the control the analysis needs.",
+        "apo_yaml = " + Q + boltzYAML(apo).trimEnd() + "\n" + Q,
+        "open('apo.yaml', 'w').write(apo_yaml)");
+    }
+    body.push("");
+
+    const run = (file, label, seed) =>
+      "!" + boltzCommand(Object.assign({}, opts, { seed, samples: plan.samples, useMSAServer: useMSA }))
+        .replace("boltz predict input.yaml", "boltz predict " + file)
+        .replace("--out_dir results", "--out_dir results/" + label + "_seed" + seed);
+
+    for (const seed of plan.seeds) body.push(run("complex.yaml", hasLigand ? "withligand" : "complex", seed));
+    if (hasLigand) {
+      body.push("");
+      for (const seed of plan.seeds) body.push(run("apo.yaml", "noligand", seed));
+    }
+    body.push("",
+      "# One zip holding every model, its PAE and its scores. Import this whole file.",
+      "!zip -qr boltz_results.zip results",
       "from google.colab import files",
       "files.download('boltz_results.zip')");
     return body.join("\n") + "\n";
@@ -162,7 +204,11 @@
       case "boltz-colab":
         return [
           { name: "Colab cell", language: "python", text: colabCell(spec, opts),
-            hint: "Paste this into one cell in the Boltz-2 Colab notebook and run it." },
+            hint: (spec.ligands || []).length
+              ? "Paste into one cell and run. It folds the two proteins with your molecule AND " +
+                "without it, because that ligand-free control is what makes the result readable. " +
+                "Import the single zip it downloads."
+              : "Paste this into one Colab cell and run it, then import the zip it downloads." },
           { name: "input.yaml", language: "yaml", text: boltzYAML(spec), download: "input.yaml" },
         ];
       case "boltz-hf":

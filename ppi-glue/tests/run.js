@@ -195,6 +195,15 @@ async function main() {
     !cell.includes("msa: empty") && cell.includes("--use_msa_server"));
   checkTrue("the Colab cell runs every seed",
     cell.includes("--seed 1") && cell.includes("--seed 2"));
+  checkTrue("a ligand job also folds the ligand-free control",
+    cell.includes("apo.yaml") && cell.includes("noligand_seed1") && cell.includes("withligand_seed1"));
+  checkTrue("the control really has no ligand in it",
+    (cell.match(/smiles:/g) || []).length === 1);
+  checkTrue("a protein-only job does not generate a pointless control",
+    !Handoff.build("boltz-colab", { proteins: spec.proteins }, { seeds: [1], samples: 1 })[0]
+      .text.includes("apo.yaml"));
+  checkTrue("the Colab cell checks for a GPU before installing anything",
+    cell.indexOf("cuda.is_available") < cell.indexOf("pip install"));
   checkTrue("AlphaFold Server input omits ligands it cannot take",
     !Handoff.alphafoldServerJSON(spec).includes("CC(=O)O"));
 
