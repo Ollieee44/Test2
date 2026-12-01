@@ -310,6 +310,9 @@ summary { cursor: pointer; color: var(--accent); }
   .result-grid, .start-grid, .grid2 { grid-template-columns: 1fr; }
 }
 @media (max-width: 720px) {
+  /* let wide tables scroll sideways instead of crushing their columns */
+  .table-wrap table { min-width: 580px; }
+  .why, .notes { max-width: none; }
   main { padding: 16px 14px 60px; }
   .tagline { display: none; }
   .viewer { height: 360px; }
