@@ -11,6 +11,9 @@ const Struct = require("../js/struct.js");
 const Iface = require("../js/iface.js");
 const Align = require("../js/align.js");
 const Pockets = require("../js/pockets.js");
+const Chem = require("../js/chem.js");
+const Predictions = require("../js/predictions.js");
+const Handoff = require("../js/handoff.js");
 
 const CACHE = path.join(__dirname, "cache");
 let pass = 0, fail = 0;
@@ -117,6 +120,73 @@ async function main() {
     checkTrue(`${c.id} that pocket is lined by both proteins`, best && best.p.spanning);
     checkTrue(`${c.id} detection is fast enough for a browser`, ms < 4000, `${ms} ms`);
   }
+
+  console.log("\nchemical triage against a pocket");
+  /* The size envelope is the only scored geometric term, so it must at least
+     admit the real ligand and reject molecules far too small for the site. */
+  const fap = Struct.parse(await fetchPDB("1FAP"), "1FAP.pdb");
+  const fapPocket = Pockets.detect([chain(fap, "A"), chain(fap, "B")], { spacing: 0.9 }).pockets[0];
+  const profile = Chem.pocketProfile(fapPocket);
+  const rapamycinAtoms = fap.ligands.find((l) => l.resname === "RAP").xyz.length;
+  checkTrue("the true ligand falls inside the size envelope",
+    rapamycinAtoms >= profile.heavyAtoms[0] && rapamycinAtoms <= profile.heavyAtoms[1],
+    `${rapamycinAtoms} heavy atoms in ${profile.heavyAtoms[0]}-${profile.heavyAtoms[1]}`);
+
+  const mock = (ha) => ({ heavyAtoms: ha, smiles: "x" + ha, mw: ha * 13.3 });
+  const bigFit = Chem.fitScore(mock(rapamycinAtoms), profile).score;
+  const smallFit = Chem.fitScore(mock(13), profile).score;   // aspirin-sized
+  checkTrue("a ligand-sized molecule outranks an aspirin-sized one for this site",
+    bigFit > smallFit, `${bigFit} vs ${smallFit}`);
+  checkTrue("pocket properties that carry no signal are not scored",
+    Chem.fitScore(mock(rapamycinAtoms), profile).terms.every(
+      (t) => !/logp|lipophil|rigid|H-bond/i.test(t.label)));
+
+  console.log("\ngrouping models by interface");
+  const models = [
+    { id: "AD", A: chain(brs, "A"), B: chain(brs, "D") },
+    { id: "BE", A: chain(brs, "B"), B: chain(brs, "E") },
+    { id: "CF", A: chain(brs, "C"), B: chain(brs, "F") },
+    { id: "AB", A: chain(brs, "A"), B: chain(brs, "B") },
+  ];
+  const clusters = Align.clusterByContacts(models, 0.5);
+  checkTrue("the three copies of the real complex group together",
+    clusters[0].size === 3 && clusters[0].members.every((m) => ["AD", "BE", "CF"].includes(m)),
+    clusters.map((c) => `[${c.members.join(",")}]`).join(" "));
+  checkTrue("a different pairing forms its own group", clusters.length === 2);
+  check("similarity between two copies of the same interface",
+    Align.interfaceSimilarity(models[0], models[1]).jaccard, 1, 0.1);
+  check("similarity between different interfaces",
+    Align.interfaceSimilarity(models[0], models[3]).jaccard, 0, 0.05);
+
+  console.log("\nreading prediction files");
+  const nested = [[0, 1, 2], [1, 0, 3], [2, 3, 0]];
+  const mat = Predictions.matrixFromNested(nested);
+  check("PAE matrix element", mat.get(1, 2), 3);
+  const parsed = Predictions.fromJSON({ pae: nested, iptm: 0.77, ptm: 0.9,
+    pair_chains_iptm: { 0: { 1: 0.66 } } }, "x.json");
+  check("ipTM read from a score file", parsed.scores.iptm, 0.77);
+  check("chain-pair ipTM read from a score file", parsed.scores.chainPairIptm, 0.66);
+  const matched = Predictions.matchConfidence("pred.model_idx_2.cif", 3, [
+    { filename: "scores.model_idx_0.npz", pae: null, scores: {} },
+    { filename: "scores.model_idx_2.npz", pae: mat, scores: {} },
+  ]);
+  checkTrue("the right score file is matched to a model", matched.filename === "scores.model_idx_2.npz");
+
+  console.log("\nhosted folding inputs");
+  const spec = { name: "test", proteins: [{ id: "A", sequence: "MGVQ" }, { id: "B", sequence: "EMWH" }],
+                 ligands: [{ id: "C", smiles: "CC(=O)O" }] };
+  const yamlServer = Handoff.boltzYAML(Object.assign({ useMSAServer: true }, spec));
+  checkTrue("Boltz YAML uses the MSA server when asked", !yamlServer.includes("msa: empty"));
+  checkTrue("Boltz YAML keeps single-sequence mode when asked",
+    Handoff.boltzYAML(Object.assign({ useMSAServer: false }, spec)).includes("msa: empty"));
+  checkTrue("Boltz YAML carries the ligand SMILES", yamlServer.includes("smiles: 'CC(=O)O'"));
+  const cell = Handoff.build("boltz-colab", spec, { useMSAServer: true, seeds: [1, 2], samples: 4 })[0].text;
+  checkTrue("the Colab cell honours the MSA choice",
+    !cell.includes("msa: empty") && cell.includes("--use_msa_server"));
+  checkTrue("the Colab cell runs every seed",
+    cell.includes("--seed 1") && cell.includes("--seed 2"));
+  checkTrue("AlphaFold Server input omits ligands it cannot take",
+    !Handoff.alphafoldServerJSON(spec).includes("CC(=O)O"));
 
   console.log(`\n${pass} passed, ${fail} failed\n`);
   process.exit(fail ? 1 : 0);

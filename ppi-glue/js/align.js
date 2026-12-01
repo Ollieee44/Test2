@@ -147,8 +147,16 @@
     return "incorrect";
   }
 
-  function contactSet(chainA, chainB, cutoff) {
+  /**
+   * Residue pairs in contact, as a set of "a|b" keys.
+   * @param key "index" uses position within the chain (needed when mapping two
+   *   different structures onto each other); "seqid" uses author numbering,
+   *   which is what makes contact sets comparable between copies of the same
+   *   complex or between models of one prediction job.
+   */
+  function contactSet(chainA, chainB, cutoff, key) {
     cutoff = cutoff || 5.0;
+    const useSeqid = key === "seqid";
     const out = new Set();
     const cbB = chainB.residues.map((r) => r.cb);
     const g = new Geom.Grid(cbB, 10);
@@ -159,15 +167,84 @@
         for (let p = 0; p < ra.xyz.length && !hit; p++)
           for (let q = 0; q < rb.xyz.length; q++)
             if (Geom.dist2(ra.xyz[p], rb.xyz[q]) <= cutoff * cutoff) { hit = true; break; }
-        if (hit) out.add(i + "|" + j);
+        if (hit) out.add(useSeqid ? ra.seqid + "|" + rb.seqid : i + "|" + j);
       }
     });
     return out;
   }
 
+  /**
+   * Group models of the same complex by how similar their interfaces are.
+   *
+   * Two models land in the same cluster when their sets of contacting residue
+   * pairs overlap by at least `threshold` (Jaccard). This is what distinguishes
+   * genuinely different arrangements from the same arrangement sampled twice,
+   * which matters when many seeds are run to explore alternative poses.
+   *
+   * @param models [{id, A, B}] chains already paired up
+   * @returns clusters, largest first, each with a representative model
+   */
+  function clusterByContacts(models, threshold) {
+    threshold = threshold === undefined ? 0.5 : threshold;
+    // author numbering, so the sets are comparable between models
+    const sets = models.map((m) => contactSet(m.A, m.B, 5.0, "seqid"));
+    const jaccard = (a, b) => {
+      if (!a.size && !b.size) return 1;
+      let inter = 0;
+      for (const k of a) if (b.has(k)) inter++;
+      return inter / (a.size + b.size - inter);
+    };
+    const assigned = new Array(models.length).fill(-1);
+    const clusters = [];
+    for (let i = 0; i < models.length; i++) {
+      if (assigned[i] >= 0) continue;
+      const members = [i];
+      assigned[i] = clusters.length;
+      for (let j = i + 1; j < models.length; j++) {
+        if (assigned[j] >= 0) continue;
+        if (jaccard(sets[i], sets[j]) >= threshold) { assigned[j] = clusters.length; members.push(j); }
+      }
+      clusters.push(members);
+    }
+    const out = clusters.map((members, k) => {
+      // representative: the member most similar to the rest of its cluster
+      let best = members[0], bestScore = -1;
+      for (const m of members) {
+        const score = members.reduce((acc, n) => acc + (m === n ? 0 : jaccard(sets[m], sets[n])), 0);
+        if (score > bestScore) { bestScore = score; best = m; }
+      }
+      const spread = [];
+      for (const m of members) for (const n of members) if (m < n) spread.push(jaccard(sets[m], sets[n]));
+      return {
+        id: k + 1, size: members.length,
+        members: members.map((m) => models[m].id !== undefined ? models[m].id : m),
+        memberIndices: members,
+        representative: models[best].id !== undefined ? models[best].id : best,
+        representativeIndex: best,
+        contactCount: sets[best].size,
+        tightness: spread.length ? r3(spread.reduce((a, b) => a + b, 0) / spread.length) : 1,
+      };
+    });
+    out.sort((a, b) => b.size - a.size);
+    out.forEach((c, i) => { c.rank = i + 1; });
+    return out;
+  }
+
+  /** How different two interfaces are, as a percentage of shared contacts. */
+  function interfaceSimilarity(modelA, modelB) {
+    const a = contactSet(modelA.A, modelA.B, 5.0, "seqid");
+    const b = contactSet(modelB.A, modelB.B, 5.0, "seqid");
+    let inter = 0;
+    for (const k of a) if (b.has(k)) inter++;
+    const union = a.size + b.size - inter;
+    return { shared: inter, onlyFirst: a.size - inter, onlySecond: b.size - inter,
+             jaccard: union ? r3(inter / union) : 1 };
+  }
+
   const r3 = (v) => Math.round(v * 1000) / 1000;
 
-  const api = { needlemanWunsch, mapChains, compare, contactSet, capriClass };
+  const api = { needlemanWunsch, mapChains, compare, contactSet, capriClass,
+                clusterByContacts, interfaceSimilarity };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.Align = api;
 })(typeof window !== "undefined" ? window : globalThis);
