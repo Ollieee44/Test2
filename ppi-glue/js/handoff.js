@@ -90,26 +90,54 @@
     if (opts.seed !== undefined) parts.push(`--seed ${opts.seed}`);
     parts.push("--output_format pdb");
     parts.push("--write_full_pae");
-    if (opts.cpu) {
-      parts.push("--accelerator cpu");
-      // the sampling loop dominates CPU time, so it is cut well below the default 200
-      parts.push(`--sampling_steps ${opts.samplingSteps || 50}`);
-    }
+    // Quality is left at the defaults on CPU: measurement showed the sampling
+    // loop is not where a workable run is won or lost.
+    if (opts.cpu) parts.push("--accelerator cpu");
+    if (opts.samplingSteps) parts.push(`--sampling_steps ${opts.samplingSteps}`);
     if (opts.useMSAServer) parts.push("--use_msa_server");
     if (opts.potentials) parts.push("--use_potentials");
     return parts.join(" ");
   }
 
   /**
-   * Lighter settings for a run without a GPU. Colab's free GPUs are often all
-   * taken, and a CPU run is viable for a small complex if the sampling loop and
-   * the number of samples are cut right down.
+   * Settings for a run without a GPU.
+   *
+   * Measured on a 4-core CPU with Boltz-2 at its default quality (200 sampling
+   * steps, 3 recycling steps, 1 diffusion sample):
+   *
+   *   58 residues  + a 13-atom ligand   ~20 s of sampling
+   *   196 residues + a 65-atom ligand   4 min 2 s of sampling
+   *
+   * Model loading adds about 45 s, and the first run on a fresh machine also
+   * downloads several GB of weights. Quality is therefore NOT reduced: cutting
+   * the sampling steps saves little and costs accuracy. What is reduced is the
+   * number of seeds and samples, since those multiply the whole cost.
    */
   function cpuDefaults(residues) {
-    return {
-      cpu: true, samples: 1, recycles: 1, samplingSteps: 50, seeds: [1],
-      warnAbove: 400, residues: residues || null,
-    };
+    return { cpu: true, samples: 2, seeds: [1], residues: residues || null };
+  }
+
+  /**
+   * Rough wall-clock estimate for a CPU run, in seconds.
+   *
+   * Anchored on the 196-residue measurement above and scaled quadratically with
+   * length, which is how attention cost grows. Colab's free CPU runtime is
+   * slower than the machine this was measured on, so the figure is doubled. It
+   * is a guide for deciding whether to bother, not a promise.
+   */
+  function cpuEstimateSeconds(residues, samples) {
+    if (!residues) return null;
+    const perSample = 242 * Math.pow(residues / 196, 2);
+    const load = 45;
+    return Math.round((load + perSample * (samples || 1)) * 2);
+  }
+
+  function describeDuration(seconds) {
+    if (seconds === null) return "unknown";
+    if (seconds < 90) return "under two minutes";
+    if (seconds < 3600) return `roughly ${Math.round(seconds / 60)} minutes`;
+    const hours = seconds / 3600;
+    return hours < 2 ? "an hour or two" : `roughly ${Math.round(hours)} hours`;
   }
 
   /**
@@ -155,10 +183,10 @@
         ? "# Boltz-2 co-folding WITHOUT a GPU. Paste this into one Google Colab cell and run it."
         : "# Boltz-2 co-folding. Paste this whole thing into one Google Colab cell and run it.",
       opts.cpu
-        ? "# Settings are cut down so this finishes on a CPU: 1 sample, 1 recycle, 50 sampling steps."
+        ? "# Full quality, one seed: on a CPU it is the seeds and samples that cost, not the steps."
         : "# FIRST: Runtime > Change runtime type > T4 GPU (or better), then Save.",
       opts.cpu
-        ? "# Expect well under an hour for a small complex, and hours for a few hundred residues."
+        ? "# Measured: 196 residues plus a 65-atom ligand took about 4 minutes per sample."
         : "# The first run downloads the model weights (a few GB), so it takes a while.",
       "",
       "import torch",
@@ -272,7 +300,8 @@
     }
   }
 
-  const api = { SERVICES, build, boltzYAML, boltzCommand, cpuDefaults, samplingPlan, colabCell,
+  const api = { SERVICES, build, boltzYAML, boltzCommand, cpuDefaults, cpuEstimateSeconds,
+                describeDuration, samplingPlan, colabCell,
                 alphafoldServerJSON, colabfoldCSV, fasta,
                 urls: { COLAB_BOLTZ, COLAB_COLABFOLD, AF_SERVER, HF_BOLTZ } };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

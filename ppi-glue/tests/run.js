@@ -228,6 +228,20 @@ async function main() {
       .text.includes("apo.yaml"));
   checkTrue("the Colab cell checks for a GPU before installing anything",
     cell.indexOf("cuda.is_available") < cell.indexOf("pip install"));
+
+  /* A CPU run keeps full quality: measurement showed the sampling loop is not
+     what makes a CPU run impractical, so cutting it would lose accuracy for
+     almost no time saved. */
+  const cpuCell = Handoff.build("boltz-colab", spec, Handoff.cpuDefaults(196))[0].text;
+  checkTrue("a CPU run asks for the CPU accelerator", cpuCell.includes("--accelerator cpu"));
+  checkTrue("a CPU run does not cut the sampling steps", !cpuCell.includes("--sampling_steps"));
+  checkTrue("a CPU run does not demand a GPU", !cpuCell.includes("assert torch.cuda"));
+  checkTrue("a GPU run does not ask for the CPU", !cell.includes("--accelerator cpu"));
+  const est = Handoff.cpuEstimateSeconds(196, 1);
+  checkTrue("the CPU estimate is anchored on the measured run",
+    est > 400 && est < 700, `${est} s for the 196-residue case measured at 242 s on a faster machine`);
+  checkTrue("the estimate grows with the square of the length",
+    Handoff.cpuEstimateSeconds(392, 1) > 3.5 * Handoff.cpuEstimateSeconds(196, 1));
   checkTrue("AlphaFold Server input omits ligands it cannot take",
     !Handoff.alphafoldServerJSON(spec).includes("CC(=O)O"));
 

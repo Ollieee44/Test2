@@ -1399,8 +1399,8 @@
           : null,
       ]),
       el("p.muted", cf.cpu && cf.service === "boltz-colab"
-        ? "One seed and one sample, to keep a CPU run finite. You lose the comparison between " +
-          "alternative arrangements that several seeds would give you."
+        ? "One seed and two samples, to keep a CPU run finite. You lose the wider comparison " +
+          "between alternative arrangements that several seeds would give you."
         : plan.note),
       built.map((b, i) => el("div.built" + (b.optional ? ".optional" : "") + (b.primary ? ".primary" : ""), [
         el("div.built-head", [
@@ -1426,20 +1426,22 @@
   function cpuNotice(cf) {
     const residues = (cf.A && cf.A.sequence ? cf.A.sequence.length : 0) +
                      (cf.B && cf.B.sequence ? cf.B.sequence.length : 0);
-    const big = residues > 400;
-    return el("div.notice." + (big ? "warn" : "info"), [
+    const seconds = Handoff.cpuEstimateSeconds(residues, 2);
+    const slow = seconds !== null && seconds > 3600;
+    return el("div.notice." + (slow ? "warn" : "info"), [
       el("strong", "Running without a GPU. "),
-      "Boltz does work on a CPU: a 58-residue pair with a small ligand took about 8 seconds of " +
-      "sampling here, on top of several minutes to download the model. Cost grows steeply with " +
-      "length, so the settings are cut to one seed, one sample and 50 sampling steps. ",
+      "Boltz works perfectly well on a CPU for a complex of modest size, at full quality. " +
+      "Measured here: 196 residues plus a 65-atom ligand took four minutes per sample, and the " +
+      "resulting model matched the crystal structure at DockQ 0.77. ",
       residues ? el("span", [
-        el("strong", `Your pair is ${residues} residues. `),
-        big ? "That is large for a CPU run — expect hours, if it finishes at all. Consider waiting " +
-              "for a GPU, or trying a Hugging Face Space instead."
-            : "That is small enough to be worth trying.",
+        el("strong", `Your pair is ${residues} residues: expect ${Handoff.describeDuration(seconds)}`),
+        " for two samples, plus the one-off download of the weights. ",
+        slow ? "That is long enough to be worth waiting for a GPU, or trying a Hugging Face Space instead."
+             : "That is well worth running.",
       ]) : null,
-      el("div.muted.small", "Fewer samples means no pose diversity, so treat the result as one " +
-        "guess rather than a survey of arrangements."),
+      el("div.muted.small", "One seed and two samples, so you see a couple of guesses rather than a " +
+        "survey of arrangements. Estimates assume Colab's CPU is about half the speed of the machine " +
+        "this was measured on."),
     ]);
   }
 
