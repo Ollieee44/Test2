@@ -236,15 +236,44 @@
   }
 
   /**
+   * Cut a PAE matrix down to two protein chains.
+   *
+   * Folding models emit one PAE row per token, and a ligand contributes one
+   * token per heavy atom, so a ternary prediction's matrix is larger than the
+   * protein residue count. Requiring an exact match silently discarded the PAE
+   * for exactly the jobs this app is for. Here the matrix is accepted whenever
+   * it matches the full token layout, and the two chains' blocks are extracted.
+   *
+   * @returns {Matrix|null} a matrix over chain A's residues then chain B's
+   */
+  function sliceToChains(pae, layout, nameA, nameB) {
+    if (!pae) return null;
+    const a = layout.entities.find((e) => e.kind === "chain" && e.name === nameA);
+    const b = layout.entities.find((e) => e.kind === "chain" && e.name === nameB);
+    if (!a || !b) return null;
+    if (pae.n === a.tokens + b.tokens) return pae;        // already just these two
+    if (pae.n !== layout.total) return null;              // not a layout we recognise
+    const idx = [];
+    for (let i = 0; i < a.tokens; i++) idx.push(a.offset + i);
+    for (let i = 0; i < b.tokens; i++) idx.push(b.offset + i);
+    const n = idx.length;
+    const out = new Float32Array(n * n);
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) out[i * n + j] = pae.get(idx[i], idx[j]);
+    }
+    return new Matrix(out, n);
+  }
+
+  /**
    * Gather every confidence file belonging to one model and merge them.
    *
    * Boltz writes two files per model - pae_<name>.npz and
    * confidence_<name>.json - so taking only the best match would drop the PAE
    * or the scores depending on which filename happened to score higher.
    */
-  function collectConfidence(structureName, nResidues, confidences) {
+  function collectConfidence(structureName, sizes, confidences) {
     const matches = confidences
-      .map((c) => ({ c, score: matchScore(structureName, nResidues, c) }))
+      .map((c) => ({ c, score: matchScore(structureName, sizes, c) }))
       .filter((m) => m.score > 0)
       .sort((x, y) => y.score - x.score);
     if (!matches.length) return null;
@@ -253,7 +282,7 @@
     const kept = matches.filter((m) => m.score >= best - 10);
     const merged = { pae: null, scores: {}, filenames: [] };
     for (const { c } of kept) {
-      if (c.pae && !merged.pae && (!nResidues || c.pae.n === nResidues)) merged.pae = c.pae;
+      if (c.pae && !merged.pae && sizeAllowed(c.pae.n, sizes)) merged.pae = c.pae;
       for (const [k, v] of Object.entries(c.scores || {})) {
         if (merged.scores[k] === undefined) merged.scores[k] = v;
       }
@@ -264,32 +293,27 @@
   }
 
   /**
-   * Match a single confidence file to a structure. Tools name their files after
-   * the model, so the longest shared stem wins; a size check guards against
-   * attaching a PAE matrix of the wrong length.
+   * The single best confidence file for a structure. Kept because callers that
+   * only want one file read better for it; the matching itself lives in
+   * matchScore so there is one implementation of the rules.
    */
-  function matchConfidence(structureName, nResidues, confidences) {
-    const stem = structureName.replace(/\.(pdb|cif|mmcif|ent)$/i, "").toLowerCase();
-    const scored = confidences.map((c) => {
-      const cstem = c.filename.replace(/\.(json|npz|npy)$/i, "").toLowerCase();
-      let overlap = 0;
-      const a = stem.replace(/[^a-z0-9]/g, ""), b = cstem.replace(/[^a-z0-9]/g, "");
-      const shorter = Math.min(a.length, b.length);
-      for (let i = 0; i < shorter; i++) { if (a[i] === b[i]) overlap++; else break; }
-      // a model index in both names is a strong signal
-      const ai = (stem.match(/(?:model|idx|rank)[_-]?(\d+)/) || [])[1];
-      const bi = (cstem.match(/(?:model|idx|rank)[_-]?(\d+)/) || [])[1];
-      const indexMatch = ai !== undefined && ai === bi ? 50 : 0;
-      const sizeOk = !c.pae || !nResidues || c.pae.n === nResidues;
-      return { c, score: overlap + indexMatch + (sizeOk ? 10 : -100), sizeOk };
-    });
-    scored.sort((x, y) => y.score - x.score);
-    const best = scored.find((s) => s.score > 0);
-    return best ? best.c : null;
+  function matchConfidence(structureName, sizes, confidences) {
+    let best = null, bestScore = 0;
+    for (const c of confidences) {
+      const score = matchScore(structureName, sizes, c);
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    return best;
   }
 
-  /** Score of one confidence file against one structure name. */
-  function matchScore(structureName, nResidues, c) {
+  /** Accept a matrix sized for the chain pair, or for the whole token layout. */
+  function sizeAllowed(n, sizes) {
+    if (!sizes) return true;
+    const list = Array.isArray(sizes) ? sizes : [sizes];
+    return list.some((s) => s === n);
+  }
+
+  function matchScore(structureName, sizes, c) {
     const stem = structureName.replace(/\.(pdb|cif|mmcif|ent)$/i, "").toLowerCase();
     const cstem = c.filename.replace(/\.(json|npz|npy)$/i, "").toLowerCase();
     // strip the tool's prefix so "pae_x_model_0" lines up with "x_model_0"
@@ -304,11 +328,12 @@
     const bi = (bare.match(/(?:model|idx|rank|sample)[_-]?(\d+)/) || [])[1];
     if (ai !== undefined && bi !== undefined && ai !== bi) return 0;   // different model
     const indexMatch = ai !== undefined && ai === bi ? 50 : 0;
-    const sizeOk = !c.pae || !nResidues || c.pae.n === nResidues;
+    const sizeOk = !c.pae || sizeAllowed(c.pae.n, sizes);
     return overlap + indexMatch + (sizeOk ? 10 : -100);
   }
 
   const api = { ingest, parseNpy, parseNpz, fromJSON, fromNpz, matchConfidence, collectConfidence,
+                sliceToChains,
                 Matrix, matrixFromNested, matrixFromFlat, PAE_RE, STRUCT_RE };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.Predictions = api;

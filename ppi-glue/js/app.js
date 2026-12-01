@@ -37,7 +37,7 @@
     comparison: null,
     imported: null,        // {models: [], clusters: []}
     cofold: { A: null, B: null, ligands: [], service: "boltz-colab", useMSAServer: false,
-              seeds: [1, 2, 3, 4], samples: 5 },
+              seeds: [1, 2, 3, 4], samples: 5, cpu: false },
     viewer: null,
     viewOpts: { mode: "chain", style: "cartoon", showPocket: false, showContacts: false, surface: false },
   };
@@ -1151,13 +1151,18 @@
         const B = st.chains.find((c) => c.name === imp.pick.B);
         if (!A || !B) { models.push({ name: s.name, error: "chains not found in this model" }); continue; }
         const hasPLDDT = Struct.looksLikePLDDT(st);
-        const conf = Predictions.collectConfidence(s.name, A.length + B.length, raw.confidences);
+        const layout = Struct.tokenLayout(st);
+        const conf = Predictions.collectConfidence(s.name, [A.length + B.length, layout.total],
+                                                   raw.confidences);
         const opts = { hasPLDDT, plddtScale: hasPLDDT ? Struct.plddtScale(st) : 1 };
         if (conf) {
-          if (conf.pae && conf.pae.n === A.length + B.length) opts.pae = conf.pae;
+          opts.pae = Predictions.sliceToChains(conf.pae, layout, A.name, B.name);
           opts.scores = conf.scores;
         }
         const analysis = Iface.analyse(A, B, opts);
+        if (conf && conf.pae && !opts.pae) {
+          analysis.metrics.paeUnusable = { got: conf.pae.n, expected: layout.total };
+        }
         let ligand = null;
         if (st.ligands.length) {
           const scored = st.ligands.map((l) => ({ ligand: l, contacts: Iface.ligandContacts(l, A, B) }))
@@ -1347,6 +1352,12 @@
           onChange: (e) => { cf.useMSAServer = e.target.checked; render(); } }),
         "Use the public MSA server",
       ]),
+      cf.service === "boltz-colab" ? el("label.check", [
+        el("input", { type: "checkbox", checked: cf.cpu ? true : null,
+          onChange: (e) => { cf.cpu = e.target.checked; render(); } }),
+        "No GPU available \u2014 build a CPU run instead",
+      ]) : null,
+      cf.cpu && cf.service === "boltz-colab" ? cpuNotice(cf) : null,
       cf.useMSAServer
         ? notice("Your sequences will be sent to the ColabFold MSA server (colabfold.com) to build " +
             "alignments. Do not use this for proprietary sequences. Alignments substantially improve " +
@@ -1369,9 +1380,13 @@
       useMSAServer: cf.useMSAServer,
     };
     const service = Handoff.SERVICES.find((s) => s.key === cf.service);
-    const built = Handoff.build(cf.service, spec, { samples: cf.samples, seeds: cf.seeds,
-      useMSAServer: cf.useMSAServer });
-    const plan = Handoff.samplingPlan({ samples: cf.samples, seeds: cf.seeds, useMSAServer: cf.useMSAServer });
+    const residues = (cf.A.sequence.length || 0) + (cf.B.sequence.length || 0);
+    const runOpts = cf.cpu && cf.service === "boltz-colab"
+      ? Handoff.cpuDefaults(residues)
+      : { samples: cf.samples, seeds: cf.seeds, useMSAServer: cf.useMSAServer };
+    runOpts.useMSAServer = cf.useMSAServer;
+    const built = Handoff.build(cf.service, spec, runOpts);
+    const plan = Handoff.samplingPlan(runOpts);
 
     main.appendChild(el("section.card", [
       el("h2", "Your input"),
@@ -1383,7 +1398,10 @@
           ? el("strong", "This service cannot take your small molecule, so the input below is the two proteins only.")
           : null,
       ]),
-      el("p.muted", plan.note),
+      el("p.muted", cf.cpu && cf.service === "boltz-colab"
+        ? "One seed and one sample, to keep a CPU run finite. You lose the comparison between " +
+          "alternative arrangements that several seeds would give you."
+        : plan.note),
       built.map((b, i) => el("div.built" + (b.optional ? ".optional" : "") + (b.primary ? ".primary" : ""), [
         el("div.built-head", [
           el("strong", [
@@ -1402,6 +1420,27 @@
         button("I have the results — import them →", { class: "primary", onClick: () => go("import") }),
       ]),
     ]));
+  }
+
+  /** What to expect from a CPU run, sized to the complex in hand. */
+  function cpuNotice(cf) {
+    const residues = (cf.A && cf.A.sequence ? cf.A.sequence.length : 0) +
+                     (cf.B && cf.B.sequence ? cf.B.sequence.length : 0);
+    const big = residues > 400;
+    return el("div.notice." + (big ? "warn" : "info"), [
+      el("strong", "Running without a GPU. "),
+      "Boltz does work on a CPU: a 58-residue pair with a small ligand took about 8 seconds of " +
+      "sampling here, on top of several minutes to download the model. Cost grows steeply with " +
+      "length, so the settings are cut to one seed, one sample and 50 sampling steps. ",
+      residues ? el("span", [
+        el("strong", `Your pair is ${residues} residues. `),
+        big ? "That is large for a CPU run — expect hours, if it finishes at all. Consider waiting " +
+              "for a GPU, or trying a Hugging Face Space instead."
+            : "That is small enough to be worth trying.",
+      ]) : null,
+      el("div.muted.small", "Fewer samples means no pose diversity, so treat the result as one " +
+        "guess rather than a survey of arrangements."),
+    ]);
   }
 
   function slotCard(which, cf) {

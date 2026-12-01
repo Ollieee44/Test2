@@ -13,7 +13,10 @@
   const COLAB_BOLTZ = "https://colab.research.google.com/#create=true";
   const COLAB_COLABFOLD = "https://colab.research.google.com/github/sokrypton/ColabFold/blob/main/AlphaFold2.ipynb";
   const AF_SERVER = "https://alphafoldserver.com/";
-  const HF_BOLTZ = "https://huggingface.co/spaces/boltz-community/boltz-2";
+  /* Community Spaces appear and disappear, so this links to the search rather
+     than to one Space that may be gone next month. simonduerr/boltz-1 was
+     running on a shared A10G when this was written. */
+  const HF_BOLTZ = "https://huggingface.co/spaces?search=boltz";
 
   const SERVICES = [
     {
@@ -26,11 +29,13 @@
             "The cell below is self-contained: it installs Boltz, runs the job and downloads the results.",
     },
     {
-      key: "boltz-hf", label: "Boltz-2 on Hugging Face", url: HF_BOLTZ,
-      ligands: true, free: true,
-      needs: "no sign-in for most Spaces; shared GPU queue",
-      terms: "Subject to the Space owner's terms.",
-      what: "Same model, no notebook. Good for one-off jobs; queues can be long.",
+      key: "boltz-hf", label: "Boltz on Hugging Face", url: HF_BOLTZ,
+      ligands: true, free: true, linkText: "Browse Boltz Spaces on Hugging Face",
+      needs: "usually no sign-in; a shared GPU queue. These are community Spaces, so one may be " +
+             "asleep, broken or gone \u2014 try another. simonduerr/boltz-1 was running when this was built.",
+      terms: "Subject to each Space owner's terms.",
+      what: "No notebook and no Colab GPU queue. Paste the sequences and SMILES into the Space's own " +
+            "form, or upload the YAML below. Most run Boltz-1 rather than Boltz-2.",
     },
     {
       key: "af-server", label: "AlphaFold Server", url: AF_SERVER,
@@ -81,13 +86,30 @@
     opts = opts || {};
     const parts = ["boltz predict input.yaml", "--out_dir results"];
     parts.push(`--diffusion_samples ${opts.samples || 5}`);
-    parts.push(`--recycling_steps ${opts.recycles || 3}`);
+    parts.push(`--recycling_steps ${opts.recycles === undefined ? 3 : opts.recycles}`);
     if (opts.seed !== undefined) parts.push(`--seed ${opts.seed}`);
     parts.push("--output_format pdb");
     parts.push("--write_full_pae");
+    if (opts.cpu) {
+      parts.push("--accelerator cpu");
+      // the sampling loop dominates CPU time, so it is cut well below the default 200
+      parts.push(`--sampling_steps ${opts.samplingSteps || 50}`);
+    }
     if (opts.useMSAServer) parts.push("--use_msa_server");
     if (opts.potentials) parts.push("--use_potentials");
     return parts.join(" ");
+  }
+
+  /**
+   * Lighter settings for a run without a GPU. Colab's free GPUs are often all
+   * taken, and a CPU run is viable for a small complex if the sampling loop and
+   * the number of samples are cut right down.
+   */
+  function cpuDefaults(residues) {
+    return {
+      cpu: true, samples: 1, recycles: 1, samplingSteps: 50, seeds: [1],
+      warnAbove: 400, residues: residues || null,
+    };
   }
 
   /**
@@ -129,14 +151,24 @@
     const Q = "'''";
 
     const body = [
-      "# Boltz-2 co-folding. Paste this whole thing into one Google Colab cell and run it.",
-      "# FIRST: Runtime > Change runtime type > T4 GPU (or better), then Save.",
-      "# The first run downloads the model weights (a few GB), so it takes a while.",
+      opts.cpu
+        ? "# Boltz-2 co-folding WITHOUT a GPU. Paste this into one Google Colab cell and run it."
+        : "# Boltz-2 co-folding. Paste this whole thing into one Google Colab cell and run it.",
+      opts.cpu
+        ? "# Settings are cut down so this finishes on a CPU: 1 sample, 1 recycle, 50 sampling steps."
+        : "# FIRST: Runtime > Change runtime type > T4 GPU (or better), then Save.",
+      opts.cpu
+        ? "# Expect well under an hour for a small complex, and hours for a few hundred residues."
+        : "# The first run downloads the model weights (a few GB), so it takes a while.",
       "",
       "import torch",
-      "assert torch.cuda.is_available(), (",
-      "    'No GPU attached. Runtime > Change runtime type > T4 GPU, then run this cell again.')",
-      "print('GPU:', torch.cuda.get_device_name(0))",
+      opts.cpu
+        ? "print('Running on CPU' if not torch.cuda.is_available() else 'A GPU is free after all: '"
+          + " + torch.cuda.get_device_name(0))"
+        : "assert torch.cuda.is_available(), (",
+      opts.cpu ? null
+        : "    'No GPU attached. Runtime > Change runtime type > T4 GPU, then run this cell again.')",
+      opts.cpu ? null : "print('GPU:', torch.cuda.get_device_name(0))",
       "",
       "!pip install -q boltz",
       "",
@@ -167,7 +199,7 @@
       "!zip -qr boltz_results.zip results",
       "from google.colab import files",
       "files.download('boltz_results.zip')");
-    return body.join("\n") + "\n";
+    return body.filter((line) => line !== null).join("\n") + "\n";
   }
 
   /** AlphaFold Server job JSON (protein chains only). */
@@ -240,7 +272,7 @@
     }
   }
 
-  const api = { SERVICES, build, boltzYAML, boltzCommand, samplingPlan, colabCell,
+  const api = { SERVICES, build, boltzYAML, boltzCommand, cpuDefaults, samplingPlan, colabCell,
                 alphafoldServerJSON, colabfoldCSV, fasta,
                 urls: { COLAB_BOLTZ, COLAB_COLABFOLD, AF_SERVER, HF_BOLTZ } };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

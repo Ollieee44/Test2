@@ -176,6 +176,30 @@ async function main() {
   checkTrue("another model's scores are not picked up",
     merged && merged.scores.iptm !== 0.15);
 
+  /* A folding model emits one PAE token per residue AND one per ligand heavy
+     atom, so a ternary prediction's matrix is bigger than the residue count.
+     Requiring an exact match threw the PAE away for exactly the jobs this app
+     exists for. */
+  const nTok = 71;
+  const big = new Float32Array(nTok * nTok);
+  for (let i = 0; i < nTok; i++) for (let j = 0; j < nTok; j++) big[i * nTok + j] = i * 100 + j;
+  const bigPae = new Predictions.Matrix(big, nTok);
+  const layout = { total: 71, entities: [
+    { kind: "chain", name: "A", order: 0, tokens: 29, offset: 0 },
+    { kind: "chain", name: "B", order: 1, tokens: 29, offset: 29 },
+    { kind: "ligand", name: "LIG", order: 2, tokens: 13, offset: 58 },
+  ] };
+  const cut = Predictions.sliceToChains(bigPae, layout, "A", "B");
+  checkTrue("a ternary PAE is cut down to the two protein chains",
+    cut && cut.n === 58, cut ? `${nTok} -> ${cut.n}` : "returned nothing");
+  checkTrue("the cut matrix keeps the right values",
+    cut.get(0, 29) === bigPae.get(0, 29) && cut.get(29, 0) === bigPae.get(29, 0));
+  checkTrue("a confidence file sized for the whole token layout is kept",
+    !!Predictions.collectConfidence("m_model_0.pdb", [58, 71], [
+      { filename: "pae_m_model_0.npz", pae: bigPae, scores: {} }]).pae);
+  checkTrue("a PAE of some unrelated size is still rejected",
+    !Predictions.sliceToChains(new Predictions.Matrix(new Float32Array(9), 3), layout, "A", "B"));
+
   const matched = Predictions.matchConfidence("pred.model_idx_2.cif", 3, [
     { filename: "scores.model_idx_0.npz", pae: null, scores: {} },
     { filename: "scores.model_idx_2.npz", pae: mat, scores: {} },

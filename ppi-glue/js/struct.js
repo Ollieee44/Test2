@@ -236,6 +236,7 @@
   function finish(residues) {
     const chains = new Map();
     const ligands = [];
+    let order = 0;
     for (const res of residues) {
       if (!res.xyz.length) continue;
       res.kind = classify(res);
@@ -248,11 +249,14 @@
       const ca = res.names.indexOf("CA");
       res.plddt = ca >= 0 ? res.b[ca] : mean(res.b);
       if (res.kind === "protein" || res.kind === "nucleic") {
-        if (!chains.has(res.chain)) chains.set(res.chain, { name: res.chain, residues: [], kind: res.kind });
+        if (!chains.has(res.chain)) {
+          chains.set(res.chain, { name: res.chain, residues: [], kind: res.kind, order: order++ });
+        }
         const ch = chains.get(res.chain);
         res.index = ch.residues.length;
         ch.residues.push(res);
       } else if (res.kind === "ligand") {
+        res.order = order++;
         ligands.push(res);
       }
     }
@@ -271,6 +275,26 @@
     return c.map((v) => v / pts.length);
   }
   function mean(a) { return a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0; }
+
+  /**
+   * How a folding model tokenises this structure: one token per protein or
+   * nucleic residue, one per ligand heavy atom, in the order the entities
+   * appear in the file. A PAE matrix is indexed this way, so a complex
+   * containing a ligand produces a matrix larger than its residue count.
+   */
+  function tokenLayout(st) {
+    const entities = [];
+    for (const ch of st.chains) {
+      entities.push({ kind: "chain", name: ch.name, order: ch.order, tokens: ch.residues.length });
+    }
+    for (const lig of st.ligands) {
+      entities.push({ kind: "ligand", name: lig.resname, order: lig.order, tokens: lig.xyz.length });
+    }
+    entities.sort((a, b) => a.order - b.order);
+    let offset = 0;
+    for (const e of entities) { e.offset = offset; offset += e.tokens; }
+    return { entities, total: offset };
+  }
 
   function parse(text, filename) {
     const name = (filename || "").toLowerCase();
@@ -303,7 +327,8 @@
     return max > 0 && max <= 1.0001 ? 100 : 1;
   }
 
-  const api = { parse, parsePDB, parseCIF, looksLikePLDDT, plddtScale, THREE_TO_ONE, NOT_LIGAND };
+  const api = { parse, parsePDB, parseCIF, looksLikePLDDT, plddtScale, tokenLayout,
+                THREE_TO_ONE, NOT_LIGAND };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.Struct = api;
 })(typeof window !== "undefined" ? window : globalThis);
