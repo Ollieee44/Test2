@@ -1384,14 +1384,19 @@
           : null,
       ]),
       el("p.muted", plan.note),
-      built.map((b) => el("div.built", [
+      built.map((b, i) => el("div.built" + (b.optional ? ".optional" : "") + (b.primary ? ".primary" : ""), [
         el("div.built-head", [
-          el("strong", b.name),
+          el("strong", [
+            b.primary ? el("span.step", String(i + 1)) : null,
+            b.name,
+            b.optional ? badge("optional", null) : null,
+          ]),
           b.download ? button("Download", { class: "small",
             onClick: () => download(b.download, b.text) }) : null,
         ]),
         b.hint ? el("p.muted.small", b.hint) : null,
-        pre(b.text, b.language),
+        b.optional ? el("details", [el("summary", "Show it"), pre(b.text, b.language)])
+                   : pre(b.text, b.language),
       ])),
       el("div.cta-row", [
         button("I have the results — import them →", { class: "primary", onClick: () => go("import") }),

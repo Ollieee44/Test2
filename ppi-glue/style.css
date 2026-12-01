@@ -247,6 +247,11 @@ tbody tr.on { background: var(--panel-2); }
 .codebox pre { margin: 0; padding: 11px; background: var(--code-bg); color: var(--code-text);
   overflow: auto; max-height: 340px; font-size: 12px; line-height: 1.5; }
 .built { margin-bottom: 14px; }
+.built.primary { border-left: 3px solid var(--accent); padding-left: 12px; }
+.built.optional { opacity: .78; border-left: 3px solid var(--border); padding-left: 12px; }
+.built.optional:hover { opacity: 1; }
+.step { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--accent); color: #fff; font-size: 12px; margin-right: 7px; }
 .built-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
 
 /* co-fold */

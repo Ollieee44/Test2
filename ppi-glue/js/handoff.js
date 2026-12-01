@@ -203,28 +203,37 @@
     switch (service) {
       case "boltz-colab":
         return [
-          { name: "Colab cell", language: "python", text: colabCell(spec, opts),
+          { name: "Paste this into Colab", language: "python", text: colabCell(spec, opts),
+            primary: true,
             hint: (spec.ligands || []).length
-              ? "Paste into one cell and run. It folds the two proteins with your molecule AND " +
-                "without it, because that ligand-free control is what makes the result readable. " +
-                "Import the single zip it downloads."
-              : "Paste this into one Colab cell and run it, then import the zip it downloads." },
-          { name: "input.yaml", language: "yaml", text: boltzYAML(spec), download: "input.yaml" },
+              ? "This is the only thing you need. Copy it into one empty cell and run it. It writes " +
+                "the input itself, folds the two proteins with your molecule AND without it \u2014 that " +
+                "ligand-free control is what makes the result readable \u2014 and downloads one zip to import."
+              : "This is the only thing you need. Copy it into one empty cell and run it. It writes the " +
+                "input itself and downloads a zip to import." },
+          { name: "input.yaml", language: "yaml", text: boltzYAML(spec), download: "input.yaml",
+            optional: true,
+            hint: "Not needed for Colab: the cell above already contains this and writes it out. " +
+                  "Take it if you want to run Boltz somewhere else, such as your own GPU." },
         ];
       case "boltz-hf":
         return [
           { name: "input.yaml", language: "yaml", text: boltzYAML(spec), download: "input.yaml",
+            primary: true,
             hint: "Upload this on the Space, or paste the sequences and SMILES into its form." },
         ];
       case "af-server":
         return [
           { name: "job.json", language: "json", text: alphafoldServerJSON(spec), download: "af_server_job.json",
+            primary: true,
             hint: "Use 'Upload JSON' on AlphaFold Server. Ligands are not included: this service does not accept arbitrary SMILES." },
         ];
       case "colabfold":
         return [
-          { name: "input.csv", language: "text", text: colabfoldCSV(spec), download: "input.csv" },
-          { name: "FASTA", language: "text", text: fasta(spec) },
+          { name: "input.csv", language: "text", text: colabfoldCSV(spec), download: "input.csv",
+            primary: true, hint: "Upload this in the notebook's batch mode." },
+          { name: "FASTA", language: "text", text: fasta(spec), optional: true,
+            hint: "The same sequences as FASTA, if a service asks for that instead." },
         ];
       default:
         return [];
