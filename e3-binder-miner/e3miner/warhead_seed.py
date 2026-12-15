@@ -131,19 +131,22 @@ def _mcs_core(mols):
     frag = Chem.MolFromSmiles(smi)
     if frag is None:
         return None
-    # For a close congeneric series the MCS is nearly the whole ligand -- too
-    # specific to be a transferable warhead (it would only re-find the series'
-    # own patents). Reduce it to its Bemis-Murcko ring framework: the recurring
-    # ring system that a degrader built on this chemotype would keep, dropping
-    # the variable exit-vector arm. Keep the MCS itself only if its framework is
-    # too small to be a usable query.
-    reduced = _murcko(Chem.MolToSmiles(frag))
-    if reduced and reduced[1] >= _MIN_RINGS and reduced[2] >= _MIN_HEAVY:
-        return reduced
-    rings, heavy = _rings_heavy(frag)
-    if rings < _MIN_RINGS or heavy < _MIN_HEAVY:
+    frag_rings, frag_heavy = _rings_heavy(frag)
+    # When the series is so tight that the MCS is nearly the whole ligand, the
+    # core would only re-find the series' own patents -- reduce it to its Bemis-
+    # Murcko ring framework (the recurring ring system a degrader would keep,
+    # dropping the variable exit-vector arm). But when the MCS is already a proper
+    # sub-core, keep it as-is: that preserves ACYCLIC recognition pharmacophores
+    # (e.g. KLHDC2's C-terminal diglycine-degron mimic) that a ring-only framework
+    # would discard. "Nearly whole" = the MCS covers most of the exemplar.
+    exemplar_heavy = exemplar.GetNumHeavyAtoms() or 1
+    if frag_heavy >= 0.8 * exemplar_heavy or frag_heavy > 30:
+        reduced = _murcko(Chem.MolToSmiles(frag))
+        if reduced and reduced[1] >= _MIN_RINGS and reduced[2] >= _MIN_HEAVY:
+            return reduced
+    if frag_rings < _MIN_RINGS or frag_heavy < _MIN_HEAVY:
         return None
-    return Chem.MolToSmiles(frag), rings, heavy
+    return Chem.MolToSmiles(frag), frag_rings, frag_heavy
 
 
 def _is_direct_binder(c, lig_key: str) -> bool:
