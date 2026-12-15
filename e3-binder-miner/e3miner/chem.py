@@ -81,6 +81,74 @@ def triage(p: Props) -> list[str]:
     return f
 
 
+# SMARCA/IMiD etc. are handled by name; these are structural SMARTS for the two
+# dominant E3 handles, to recognise a molecule that *contains* a known recruiter
+# warhead (i.e. it is a PROTAC/conjugate built on that handle, not a fresh ligand).
+_HANDLE_SMARTS = None
+
+
+def _handle_smarts():
+    global _HANDLE_SMARTS
+    if _HANDLE_SMARTS is None and HAVE_RDKIT:
+        pats = {
+            # thalidomide / IMiD glutarimide-isoindolinone (cereblon handle)
+            "cereblon (IMiD)": "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1",
+            "cereblon (glutarimide)": "O=C1CCC(N)C(=O)N1",
+            # VHL hydroxyproline (VH032/VH298 class)
+            "VHL (hydroxyproline)": "OC1CC(C(=O)N)N(C(=O))C1",
+        }
+        _HANDLE_SMARTS = []
+        for name, smt in pats.items():
+            m = Chem.MolFromSmarts(smt)
+            if m is not None:
+                _HANDLE_SMARTS.append((name, m))
+    return _HANDLE_SMARTS or []
+
+
+def contained_handle(smiles: str) -> str:
+    """Name of a known E3 recruiter warhead contained in the molecule, if any."""
+    if not (HAVE_RDKIT and smiles):
+        return ""
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return ""
+    for name, pat in _handle_smarts():
+        if m.HasSubstructMatch(pat):
+            return name
+    return ""
+
+
+def classify_compound(p: Props, smiles: str = "", assay_type: str = "", name: str = "") -> tuple[str, list[str]]:
+    """Coarse modality class for a measured binder, plus notes.
+
+    Returns (cls, notes) where cls is one of:
+      'PROTAC / bifunctional'  large, flexible, two-headed degrader
+      'molecular glue?'        small, rigid-ish, from a degradation/functional readout
+      'fragment'               rule-of-3 fragment
+      'ligand / binder'        a conventional E3 ligand / small-molecule binder
+      'unknown'                not enough data
+    """
+    notes = []
+    handle = contained_handle(smiles)
+    if handle:
+        notes.append(f"contains {handle} warhead")
+    mw, rotb, hba = p.mw, p.rotb, p.hba
+    if mw is None:
+        return "unknown", notes
+    # PROTAC / bifunctional: big and flexible, usually two binding heads + linker
+    if mw >= 700 and (rotb is None or rotb >= 9 or (hba is not None and hba >= 8)):
+        return "PROTAC / bifunctional", notes
+    if mw >= 900:
+        return "PROTAC / bifunctional", notes
+    if "fragment (Ro3)" in (p.flags or []) or (mw <= 300 and (rotb is None or rotb <= 3)):
+        return "fragment", notes
+    # small molecule scored only in a functional/degradation assay → possible glue
+    if assay_type == "F" and mw <= 600:
+        notes.append("functional/degradation assay")
+        return "molecular glue?", notes
+    return "ligand / binder", notes
+
+
 def from_smiles(smiles: str, fallback: dict | None = None) -> Props:
     """Compute properties from a SMILES. `fallback` supplies source-provided
     values (e.g. ChEMBL molecule_properties) used when RDKit is unavailable."""

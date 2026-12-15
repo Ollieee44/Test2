@@ -152,6 +152,37 @@ def test_role_classification():
         assert classify(Record(t, "u", "europepmc", ARTICLE, "TRIM21"), trim)[0] == TARGET, t
 
 
+
+
+def test_compound_classification_and_assay():
+    from e3miner import chem
+    # a VHL-based PROTAC (big, flexible) vs a small VHL ligand
+    protac = "Cc1ncsc1-c1ccc(CNC(=O)C2CC(O)CN2C(=O)C(NC(=O)COCCOCCOCCOc2ccc(-c3csc(n3)N3CCNCC3)cc2)C(C)(C)C)cc1"
+    p = chem.from_smiles(protac)
+    if chem.HAVE_RDKIT:
+        cls, notes = chem.classify_compound(p, protac)
+        assert cls == "PROTAC / bifunctional"
+    small = chem.from_smiles("Cc1ncsc1-c1ccc(CNC(=O)C2CC(O)CN2C(=O)C(N)C(C)(C)C)cc1")
+    cls2, _ = chem.classify_compound(small, "Cc1ncsc1-c1ccc(CNC(=O)C2CC(O)CN2C(=O)C(N)C(C)(C)C)cc1")
+    if chem.HAVE_RDKIT:
+        assert cls2 in ("ligand / binder", "fragment")
+    # functional assay on a small molecule -> possible glue
+    gsmi = "O=C1CCC(N2Cc3ccc(Oc4ccccc4)cc3C2=O)C(=O)N1"  # IMiD-sized (MW ~336)
+    glue = chem.from_smiles(gsmi)
+    cls3, notes3 = chem.classify_compound(glue, gsmi, assay_type="F")
+    if chem.HAVE_RDKIT:
+        assert cls3 == "molecular glue?"
+
+
+def test_surechembl_ucid():
+    from e3miner.surechembl import ucid, patent_url
+    assert ucid("US10787443B2") == "US-10787443-B2"
+    assert ucid("WO2019107993A1") == "WO-2019107993-A1"
+    assert ucid("CN113292658B") == "CN-113292658-B"
+    assert ucid("not-a-patent") == ""
+    assert patent_url("US10787443B2") == "https://www.surechembl.org/patent/US-10787443-B2"
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

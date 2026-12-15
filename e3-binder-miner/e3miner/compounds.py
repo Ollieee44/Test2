@@ -35,6 +35,10 @@ class Compound:
     affinity_type: str = ""     # Ki / Kd / IC50 / EC50
     affinity_nM: float | None = None
     pchembl: float | None = None
+    assay: str = ""             # binding / functional / cell-based / ADME ...
+    assay_desc: str = ""        # free-text assay description
+    cls: str = ""               # ligand / binder, PROTAC / bifunctional, fragment, glue?
+    cls_notes: list[str] = field(default_factory=list)
     max_phase: str = ""         # clinical phase, if any (ChEMBL)
     props: dict = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)
@@ -45,6 +49,11 @@ class Compound:
         d.update(self.props)
         d.pop("props")
         return d
+
+
+# ChEMBL assay_type codes -> human labels
+ASSAY_LABEL = {"B": "binding", "F": "functional", "A": "ADME", "T": "toxicity",
+               "P": "physicochemical", "U": "unassigned"}
 
 
 def _num(x):
@@ -63,12 +72,15 @@ def _nM(val, units):
 
 
 def _finish(ligase, smiles, source, source_url, doc_url, name, chembl_id,
-            atype, aff_nM, pchembl, max_phase, fallback):
+            atype, aff_nM, pchembl, max_phase, fallback, assay_code="", assay_desc=""):
     p = chem.from_smiles(smiles, fallback)
+    assay = ASSAY_LABEL.get(assay_code, "") if assay_code else ""
+    cls, notes = chem.classify_compound(p, smiles, assay_code, name)
     return Compound(
         ligase=ligase, smiles=smiles, source=source, source_url=source_url,
         doc_url=doc_url, name=name or "", chembl_id=chembl_id or "",
         affinity_type=atype or "", affinity_nM=aff_nM, pchembl=pchembl,
+        assay=assay, assay_desc=(assay_desc or "")[:200], cls=cls, cls_notes=notes,
         max_phase=str(max_phase) if max_phase not in (None, "") else "",
         props=p.as_dict(), flags=p.flags, inchikey=p.inchikey or (fallback or {}).get("inchikey", ""),
     )
@@ -87,7 +99,8 @@ def from_chembl(http, lig: Ligase, max_compounds: int):
             "target_chembl_id__in": ",".join(batch),
             "standard_type__in": "Ki,Kd,IC50,EC50,Potency",
             "limit": 1000, "only": "molecule_chembl_id,canonical_smiles,standard_type,"
-            "standard_value,standard_units,pchembl_value,document_chembl_id"}, 0
+            "standard_value,standard_units,pchembl_value,document_chembl_id,"
+            "assay_type,assay_description"}, 0
         while url and pages < 25 and len(seen) < max_compounds:
             try:
                 d = http.json(url, params=params)
@@ -133,7 +146,8 @@ def from_chembl(http, lig: Ligase, max_compounds: int):
                       f"https://www.ebi.ac.uk/chembl/compound_report_card/{mid}/",
                       doc_url, m.get("pref_name"), mid, a.get("standard_type"),
                       _nM(a.get("standard_value"), a.get("standard_units")), pc,
-                      m.get("max_phase"), fb)
+                      m.get("max_phase"), fb,
+                      assay_code=a.get("assay_type", ""), assay_desc=a.get("assay_description", ""))
 
 
 def from_bindingdb(http, lig: Ligase, max_compounds: int):
@@ -164,7 +178,8 @@ def from_bindingdb(http, lig: Ligase, max_compounds: int):
         url = (f"https://www.bindingdb.org/bind/chemsearch/marvin/MolStructure.jsp?monomerid={mono}"
                if mono else doc)
         yield _finish(lig.key, sm, "bindingdb", url, doc, "", "",
-                      r.get("affinity_type"), aff, None, "", None)
+                      r.get("affinity_type"), aff, None, "", None,
+                      assay_code="B", assay_desc="BindingDB measured affinity")
 
 
 def collect(http, lig: Ligase, sources: list[str], max_compounds: int = 4000):

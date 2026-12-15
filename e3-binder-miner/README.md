@@ -110,6 +110,24 @@ papers stay `unclear` (and visible) rather than being wrongly dropped.
 
 ## Compound-level triage (SMILES + properties)
 
+For every compound you also get, beyond the properties below:
+
+- **Assay type** — whether the affinity comes from a direct *binding* assay
+  (Kd/Ki, SPR/FP/ITC/TR-FRET) or a *functional*/cell-based readout. An IC50 from
+  a functional assay is not a direct binding constant, so this matters; hover the
+  Assay chip in the report for the full assay description.
+- **Class** — a modality flag distinguishing a conventional **ligand / binder**
+  of the E3 from a **PROTAC / bifunctional** degrader (which merely uses the E3 as
+  a handle), a **fragment**, or a possible **molecular glue**. This is the
+  compound-level version of the target-vs-handle logic: a big two-headed degrader
+  is flagged so you can separate genuine E3 ligands from PROTACs that happen to
+  bind the E3 through a known recruiter. Where RDKit recognises a known recruiter
+  warhead (an IMiD/cereblon or VHL hydroxyproline substructure) it is noted.
+
+The report's Compounds tab has dropdown filters for both, so you can, e.g., show
+only `ligand / binder` compounds measured in a `binding` assay.
+
+
 Alongside the document links, each run extracts the **individual binders** with a
 known structure and builds a second, property-filterable table. Sources:
 **ChEMBL** (measured Ki/Kd/IC50/EC50 with canonical SMILES) and **BindingDB**
@@ -174,6 +192,19 @@ Create `e3miner/sources/<name>.py` with `NAME`, `DESCRIPTION`, `DEFAULT` and
 `search(http, ligase, cfg)` that yields `Record`s, then add it to `ALL` in
 `e3miner/sources/__init__.py`. The shared `Http` client handles throttling,
 retries and caching.
+
+## Patent chemistry via SureChEMBL
+
+Every patent hit carries a link to its **SureChEMBL** page (EBI), which lists the
+chemical structures SureChEMBL extracted from that patent's text and images —
+including compounds that never reach ChEMBL or BindingDB. This is the most
+reliable way to get at patent chemistry: SureChEMBL's public API does not
+currently support relevance-ranked target search (results come back date-sorted)
+or per-patent compound extraction (its LeadMine endpoint returns errors), so
+e3miner links to the extracted-chemistry page rather than scraping it. If you need
+patent compounds as structured data, the SureChEMBL bulk dumps
+(`ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/`) are the route; wiring those in
+is a possible future addition.
 
 ## Sources that need credentials (not built in yet)
 

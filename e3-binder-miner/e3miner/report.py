@@ -16,9 +16,9 @@ from .models import Record
 CSV_FIELDS = ["ligase", "role", "role_reason", "score", "kind", "date", "title", "url",
               "doi", "pmid", "patent_number", "venue", "authors", "found_by", "extra_links",
               "snippet"]
-CMPD_FIELDS = (["ligase", "smiles", "inchikey", "affinity_type", "affinity_nM", "pchembl",
-                "max_phase"] + PROP_KEYS + ["flags", "source", "chembl_id", "name",
-                "source_url", "doc_url"])
+CMPD_FIELDS = (["ligase", "class", "smiles", "inchikey", "affinity_type", "affinity_nM",
+                "pchembl", "assay", "assay_desc", "max_phase"] + PROP_KEYS +
+               ["flags", "class_notes", "source", "chembl_id", "name", "source_url", "doc_url"])
 
 
 def write_all(out: Path, records: list[Record], coverage, links, meta, min_score=0.0,
@@ -45,6 +45,8 @@ def _compounds_csv(path, compounds):
         w.writeheader()
         for c in compounds:
             d = c.to_dict()
+            d["class"] = d.pop("cls", "")
+            d["class_notes"] = "; ".join(d.pop("cls_notes", None) or [])
             d["flags"] = "; ".join(d.get("flags") or [])
             w.writerow({k: d.get(k, "") for k in CMPD_FIELDS})
 
@@ -104,6 +106,7 @@ def _html(path, recs, coverage, links, meta, compounds=None):
         d = c.to_dict()
         cmpd.append({"l": c.ligase, "sm": c.smiles, "ik": c.inchikey,
                      "at": c.affinity_type, "aff": c.affinity_nM, "pc": c.pchembl,
+                     "cls": c.cls, "cn": c.cls_notes, "asy": c.assay, "ad": c.assay_desc,
                      "ph": c.max_phase, "fl": c.flags, "src": c.source,
                      "u": c.source_url, "doc": c.doc_url, "id": c.chembl_id,
                      **{k: d.get(k) for k in PROP_KEYS}})
@@ -163,6 +166,8 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 @media (prefers-color-scheme:dark){.fl.bro5{background:#4a3a14;color:#f0dca8}.fl.frag{background:#1b3a24;color:#bfe8c8}.fl.ro5{background:#1b344c;color:#bcd8f0}}
 .ro{display:inline-block;border-radius:9px;padding:1px 7px;font-size:11px;font-weight:600;white-space:nowrap;cursor:help}
 .ro-t{background:#bfe0c6;color:#124a24}.ro-h{background:#eccaca;color:#6b1f1f}.ro-l{background:#e6e0cf;color:#5c5024}.ro-u{background:var(--chip);color:var(--mut)}
+.fl.cl-protac{background:#e2cde8;color:#4a1f5c}.fl.cl-ligand{background:#bfe0c6;color:#124a24}.fl.cl-glue{background:#e9d8b0;color:#5c4813}.fl.cl-frag{background:#cfe0f0;color:#123a5c}
+@media (prefers-color-scheme:dark){.fl.cl-protac{background:#3a1f4a;color:#e6c8f0}.fl.cl-ligand{background:#1b3a24;color:#bfe8c8}.fl.cl-glue{background:#4a3a14;color:#f0dca8}.fl.cl-frag{background:#1b344c;color:#bcd8f0}}
 @media (prefers-color-scheme:dark){.ro-t{background:#1b3a24;color:#bfe8c8}.ro-h{background:#4a1f1f;color:#f0c4c4}.ro-l{background:#3a3418;color:#e6dcae}}
 </style></head><body>
 <header><h1>E3 ligase binder sources</h1>
@@ -196,6 +201,8 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 <div id="view-c" class="hide">
 <div class="bar">
 <select id="cl"><option value="">All ligases</option></select>
+<select id="ccls" title="binder/ligand vs PROTAC/bifunctional vs fragment vs molecular glue"><option value="">All classes</option></select>
+<select id="casy" title="binding assay (direct Kd/Ki) vs functional/cell-based readout"><option value="">All assay types</option></select>
 <select id="cfg"><option value="">All triage flags</option></select>
 <label class="rng mut" title="affinity (Ki/Kd/IC50/EC50)">Aff ≤ <input id="caf" type="number" step="1" placeholder="nM"> nM</label>
 <span class="rng mut" title="molecular weight">MW <input id="cmw0" type="number" placeholder="min">–<input id="cmw1" type="number" placeholder="max"></span>
@@ -206,7 +213,7 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 <a id="cdl" href="#" class="mut">Download filtered CSV</a>
 </div>
 <main><table><thead><tr id="chead"></tr></thead><tbody id="ctb"></tbody></table></main>
-<p class="mut" style="padding:0 24px">Affinity is the strongest measured value per compound. Properties are computed with RDKit when available (otherwise taken from ChEMBL). Flags are coarse developability buckets, not pass/fail: degrader warheads and glues often sit <span class="fl bro5">bRo5</span> by design.</p>
+<p class="mut" style="padding:0 24px"><b>Affinity</b> is the strongest measured value per compound; hover <b>Assay</b> for the assay description. <b>Assay</b> = <span class="ro ro-t">binding</span> is a direct affinity (Kd/Ki); <span class="ro ro-u">functional</span> is a cell/activity readout, so an IC50 there is not a direct binding constant. <b>Class</b> splits <span class="fl cl-ligand">ligand / binder</span> (a conventional E3 ligand) from <span class="fl cl-protac">PROTAC / bifunctional</span> (a two-headed degrader that uses the ligase as a handle); hover it for notes such as a recognised recruiter warhead. Properties use RDKit when available. Flags are coarse developability buckets, not pass/fail.</p>
 </div>
 
 <script>
@@ -247,15 +254,17 @@ function flClass(f){f=f.toLowerCase();return f.includes("fragment")?"frag":f.inc
 if(!CMPD.length){$("#tab-c").classList.add("hide")}
 else{
  for(const v of [...new Set(CMPD.map(c=>c.l))].sort())$("#cl").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
+ for(const v of [...new Set(CMPD.map(c=>c.cls).filter(Boolean))].sort())$("#ccls").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
+ for(const v of [...new Set(CMPD.map(c=>c.asy).filter(Boolean))].sort())$("#casy").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
  for(const v of [...new Set(CMPD.flatMap(c=>c.fl||[]))].sort())$("#cfg").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
- const CH=["l","aff","ph",...PROPKEYS];const CHL={l:"Ligase",aff:"Affinity",ph:"Phase"};
- $("#chead").innerHTML=`<th data-c="aff">Affinity</th><th data-c="l">Ligase</th><th>SMILES</th>`+PROPKEYS.map(k=>`<th data-c="${k}">${PLAB[k]}</th>`).join("")+`<th>Flags</th><th>Links</th>`;
+ const CLSCLS={"PROTAC / bifunctional":"cl-protac","ligand / binder":"cl-ligand","molecular glue?":"cl-glue","fragment":"cl-frag"};
+ $("#chead").innerHTML=`<th data-c="aff">Affinity</th><th data-c="asy">Assay</th><th data-c="cls">Class</th><th data-c="l">Ligase</th><th>SMILES</th>`+PROPKEYS.map(k=>`<th data-c="${k}">${PLAB[k]}</th>`).join("")+`<th>Flags</th><th>Links</th>`;
  let csK="aff",csD=1;
  const cnum=(x)=>x===null||x===undefined||x===""?null:+x;
- function crows(){const l=$("#cl").value,fg=$("#cfg").value,af=cnum($("#caf").value),
+ function crows(){const l=$("#cl").value,cls=$("#ccls").value,asy=$("#casy").value,fg=$("#cfg").value,af=cnum($("#caf").value),
   mw0=cnum($("#cmw0").value),mw1=cnum($("#cmw1").value),lp0=cnum($("#clp0").value),lp1=cnum($("#clp1").value),
   qed=cnum($("#cqed").value),q=$("#cq").value.toLowerCase();
-  return CMPD.filter(c=>(!l||c.l===l)&&(!fg||(c.fl||[]).includes(fg))
+  return CMPD.filter(c=>(!l||c.l===l)&&(!cls||c.cls===cls)&&(!asy||c.asy===asy)&&(!fg||(c.fl||[]).includes(fg))
    &&(af===null||(c.aff!==null&&c.aff<=af))
    &&(mw0===null||(c.mw!==null&&c.mw>=mw0))&&(mw1===null||(c.mw!==null&&c.mw<=mw1))
    &&(lp0===null||(c.logp!==null&&c.logp>=lp0))&&(lp1===null||(c.logp!==null&&c.logp<=lp1))
@@ -265,17 +274,19 @@ else{
  function crender(){const R=crows();$("#ccnt").textContent=`${R.length} compounds`;
   $("#ctb").innerHTML=R.slice(0,2000).map(c=>{
    const aff=c.aff!==null?`${c.at||""} ${c.aff>=1e4?(c.aff/1000).toFixed(0)+" µM":c.aff.toFixed(c.aff<10?2:0)+" nM"}`:(c.pc?"pChEMBL "+c.pc:"—");
+   const asy=c.asy?`<span class="ro ${c.asy==='binding'?'ro-t':'ro-u'}" title="${esc(c.ad||'')}">${esc(c.asy)}</span>`:"";
+   const cls=c.cls?`<span class="fl ${CLSCLS[c.cls]||''}" title="${esc((c.cn||[]).join('; '))}">${esc(c.cls)}</span>`:"";
    const links=[c.u?`<a href="${esc(c.u)}" target="_blank" rel="noopener">${esc(c.src)}</a>`:"",c.doc?`<a href="${esc(c.doc)}" target="_blank" rel="noopener">doc</a>`:""].filter(Boolean).join(" ");
    const fl=(c.fl||[]).map(f=>`<span class="fl ${flClass(f)}">${esc(f)}</span>`).join("");
    const props=PROPKEYS.map(k=>`<td class="num">${c[k]??""}</td>`).join("");
-   return `<tr><td class="num" style="white-space:nowrap">${esc(aff)}${c.ph&&c.ph!=="0"?` <span class="chip">Ph ${esc(c.ph)}</span>`:""}</td><td><span class="chip">${esc(c.l)}</span></td>
+   return `<tr><td class="num" style="white-space:nowrap">${esc(aff)}${c.ph&&c.ph!=="0"?` <span class="chip">Ph ${esc(c.ph)}</span>`:""}</td><td>${asy}</td><td>${cls}</td><td><span class="chip">${esc(c.l)}</span></td>
    <td class="sm" title="${esc(c.sm)}">${esc((c.sm||"").slice(0,48))}${(c.sm||"").length>48?"…":""}</td>${props}<td>${fl}</td><td class="xl">${links}</td></tr>`}).join("")
    +(R.length>2000?`<tr><td colspan="99" class="mut">First 2000 shown — narrow filters or use compounds.csv.</td></tr>`:"")}
- document.querySelectorAll("#chead th[data-c]").forEach(th=>th.onclick=()=>{const k=th.dataset.c;csD=k===csK?-csD:(k==="l"?1:(k==="aff"||k==="qed"?1:1));csK=k;if(k==="aff"&&csD!==-1)csD=1;crender()});
- ["#cl","#cfg","#caf","#cmw0","#cmw1","#clp0","#clp1","#cqed","#cq"].forEach(s=>$(s).addEventListener("input",crender));
- $("#cdl").onclick=e=>{e.preventDefault();const R=crows();const cols=["ligase","affinity_type","affinity_nM","pchembl","max_phase",...PROPKEYS,"flags","source","smiles","inchikey","chembl_id","source_url","doc_url"];
+ document.querySelectorAll("#chead th[data-c]").forEach(th=>th.onclick=()=>{const k=th.dataset.c;csD=k===csK?-csD:(k==="l"||k==="cls"||k==="asy"?1:1);csK=k;if(k==="aff"&&csD!==-1)csD=1;crender()});
+ ["#cl","#ccls","#casy","#cfg","#caf","#cmw0","#cmw1","#clp0","#clp1","#cqed","#cq"].forEach(s=>$(s).addEventListener("input",crender));
+ $("#cdl").onclick=e=>{e.preventDefault();const R=crows();const cols=["ligase","class","affinity_type","affinity_nM","pchembl","assay","assay_desc","max_phase",...PROPKEYS,"flags","class_notes","source","smiles","inchikey","chembl_id","source_url","doc_url"];
   const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
-  const csv=[cols.join(",")].concat(R.map(c=>[c.l,c.at,c.aff,c.pc,c.ph,...PROPKEYS.map(k=>c[k]),(c.fl||[]).join("; "),c.src,c.sm,c.ik,c.id,c.u,c.doc].map(q).join(","))).join("\n");
+  const csv=[cols.join(",")].concat(R.map(c=>[c.l,c.cls,c.at,c.aff,c.pc,c.asy,c.ad,c.ph,...PROPKEYS.map(k=>c[k]),(c.fl||[]).join("; "),(c.cn||[]).join("; "),c.src,c.sm,c.ik,c.id,c.u,c.doc].map(q).join(","))).join("\n");
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download="e3_binder_compounds.csv";a.click()};
  crender();
 }
