@@ -34,7 +34,7 @@ HOST_DELAY = {
 }
 DEFAULT_DELAY = 0.3
 # Hosts that answer transient throttling with something other than 429
-RETRY_EXTRA = {"api.openalex.org": (401, 403)}
+RETRY_EXTRA: dict[str, tuple] = {}
 
 
 class Http:

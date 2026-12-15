@@ -32,7 +32,7 @@ Every run writes four files:
 |---|---|---|
 | `europepmc` | MEDLINE + PMC full text, **preprints** (bioRxiv, medRxiv, ChemRxiv, Research Square), **patents** (EPO/WIPO), meeting abstracts | cursor-paged, up to `--max` |
 | `pubmed` | PubMed / MEDLINE | `NCBI_API_KEY` optional |
-| `openalex` | ~250M works, incl. **conference abstracts** (e.g. AACR/ACS supplements), theses, book chapters | `OPENALEX_API_KEY` optional |
+| `openalex` | ~250M works, incl. **conference abstracts** (e.g. AACR/ACS supplements), theses, book chapters | no key needed for ≤10k results/ligase; `OPENALEX_API_KEY` optional |
 | `semanticscholar` | Semantic Scholar bulk search | `S2_API_KEY` recommended (otherwise rate limited) |
 | `google_patents` | **Worldwide patents** (US, EP, WO, CN, JP, KR, AU ...) | ligase named in **claims** + binder/degrader term; PDF link included |
 | `chembl` | Every paper/patent with **measured activity** against the ligase, its complexes or ternary (PPI) targets | compound + activity counts per document |
@@ -52,6 +52,10 @@ Each hit gets a 0–10 **relevance score**. It goes up when the ligase is named 
 the title, with binder/degrader vocabulary, for structured (PDB/ChEMBL/BindingDB)
 evidence, and when several independent sources found the same item. The HTML
 report hides results below 3 by default; move the slider to see everything.
+
+## Sample output
+
+`sample_output/TRIM21_NEDD4_VHL/` holds a full run from 2026-12-15 (all 12 miners, `--max 500`): 7,053 raw hits became 5,009 unique sources, 1,205 of them scoring ≥6. Open `report.html` in a browser.
 
 ## Usage
 

@@ -154,7 +154,7 @@ function rows(){const l=$("#fl").value,k=$("#fk").value,s=$("#fs").value,m=+$("#
  .sort((a,b)=>{const x=a[sortK],y=b[sortK];return (x>y?1:x<y?-1:0)*sortD||(b.d>a.d?1:-1)})}
 function render(){const R=rows();$("#cnt").textContent=`${R.length} shown`;
  $("#tb").innerHTML=R.slice(0,3000).map(r=>{const id=r.pn||(r.doi?"doi:"+r.doi:"")||(r.pmid?"PMID "+r.pmid:"");
- const xl=r.x.map((u,i)=>`<a href="${esc(u)}" target="_blank" rel="noopener">link ${i+2}</a>`).join("");
+ const xl=r.x.map(u=>{let h;try{h=new URL(u).hostname.replace(/^www\./,"")}catch(e){h="link"}return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(h)}</a>`}).join("");
  return `<tr><td class="num">${r.s}</td><td><span class="chip">${esc(r.l)}</span></td><td>${esc(r.k)}</td><td style="white-space:nowrap">${esc(r.d)}</td>
  <td class="t"><a href="${esc(r.u)}" target="_blank" rel="noopener">${esc(r.t)||esc(r.u)}</a><div class="sn">${esc(id)} · via ${r.f.map(esc).join(", ")}</div>${r.n?`<div class="sn">${esc(r.n.slice(0,280))}${r.n.length>280?"…":""}</div>`:""}<div class="xl">${xl}</div></td>
  <td>${esc(r.v)}</td></tr>`}).join("")+(R.length>3000?`<tr><td colspan=6 class="mut">Showing first 3000 — narrow the filters or use results.csv.</td></tr>`:"")}

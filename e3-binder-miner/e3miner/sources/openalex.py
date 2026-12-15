@@ -53,7 +53,9 @@ def _kind(w):
 
 def search(http, lig, cfg):
     params = {
-        "filter": build_filter(lig, cfg), "per-page": 200, "cursor": "*",
+        # cursor paging needs an API key; plain page= paging works anonymously
+        # for the first 10,000 results, which is plenty per ligase
+        "filter": build_filter(lig, cfg), "per-page": 200, "page": 1,
         "select": "id,doi,title,publication_date,type,primary_location,authorships,"
                   "abstract_inverted_index,ids,cited_by_count,biblio",
     }
@@ -83,7 +85,6 @@ def search(http, lig, cfg):
             )
             if got >= cfg.max_results:
                 break
-        nxt = (data.get("meta") or {}).get("next_cursor")
-        if not nxt:
+        if len(results) < params["per-page"] or params["page"] * params["per-page"] >= 10000:
             break
-        params["cursor"] = nxt
+        params["page"] += 1
