@@ -440,15 +440,19 @@ class _FakeSure:
     returns chemical ids; GET /search/documents_for_structures returns the docs
     mapped to the single chemical id requested."""
 
-    def __init__(self, ids, docs_by_id):
-        self.ids = list(ids)
-        self.docs_by_id = docs_by_id
+    def __init__(self, ids=None, docs_by_id=None, by_smiles=None):
+        self.ids = list(ids or [])
+        self.docs_by_id = docs_by_id or {}
+        self.by_smiles = by_smiles            # {smiles: (ids, total)} overrides ids/total
         self.structure_queries = []
         self.resolved = []
 
     def json(self, url, params=None, method="GET", json_body=None, **k):
         if url.endswith("/search/structure"):
             self.structure_queries.append(json_body)
+            if self.by_smiles is not None:
+                ids, total = self.by_smiles.get(json_body["struct"], ([], 0))
+                return {"chemical_ids": list(ids), "total": total}
             return {"chemical_ids": list(self.ids), "total": len(self.ids)}
         if url.endswith("/search/documents_for_structures"):
             cid = None
@@ -561,6 +565,37 @@ def test_warhead_discovery_provisional():
     from e3miner import role
     role.annotate([r], {"RNF213": lig})
     assert r.role == "handle" and "provisional auto-murcko" in r.role_reason
+
+
+def test_discovery_gate_and_round_robin():
+    """An over-generic provisional core is dropped by the specificity gate, and
+    the remaining cores share the pool round-robin so a distinctive core is not
+    crowded out by a broad one."""
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["RNF213"])[0]                          # novel E3, provisional only
+    generic = "c1ccc(-c2nccs2)cc1"                        # phenyl-thiazole: too generic
+    specificA = "O=CN1CCC[C]2(CCN(CC(=O)O)C(=O)CO2)C1"    # distinctive core A
+    specificB = "CN1CCN(C=O)CC12CCC(=O)N(CC(=O)O)CC2"     # distinctive core B
+    docA = {"ucid": "WO-2026000001-A1", "pd": 20260101, "ttl_en": ["A"], "pa": ["ACO"]}
+    docB = {"ucid": "WO-2026000002-A1", "pd": 20260102, "ttl_en": ["B"], "pa": ["BCO"]}
+    docG = {"ucid": "WO-2026000003-A1", "pd": 20260103, "ttl_en": ["G"], "pa": ["GCO"]}
+    http = _FakeSure(
+        by_smiles={generic: ([9001], 50000),             # huge match count -> gated out
+                   specificA: ([1001], 40),
+                   specificB: ([1002], 55)},
+        docs_by_id={9001: [docG], 1001: [docA], 1002: [docB]})
+    prov = {"RNF213": [
+        {"smiles": generic, "provenance": "auto-mcs", "support": 11},
+        {"smiles": specificA, "provenance": "auto-mcs", "support": 7},
+        {"smiles": specificB, "provenance": "auto-mcs", "support": 10},
+    ]}
+    recs = disc.discover(http, [lig], Config(discover_warheads=5), provisional=prov)
+    pns = {r.patent_number for r in recs}
+    # the generic core's compound was never resolved, its patent never surfaced
+    assert 9001 not in http.resolved
+    assert "WO2026000003A1" not in pns
+    # both distinctive cores contributed (round-robin, not one crowding out the other)
+    assert "WO2026000001A1" in pns and "WO2026000002A1" in pns
 
 
 def test_warhead_discovery_classify_and_scan():

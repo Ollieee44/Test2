@@ -55,6 +55,11 @@ _ID_PAGES = 3            # structure-search pages to union per core (items_per_p
 _IDS_PER_PAGE = 1000     # compounds per structure-search page
 _DOCS_PER_COMPOUND = 60  # patents to pull back per compound
 _LOOKUP_BUDGET = 60      # max compound->documents lookups per warhead core
+# A *provisional* (auto-derived) core matching this many or more compounds across
+# all of SureChEMBL is too generic to carry signal -- e.g. a bare phenyl-thiazole
+# derived from a heterogeneous binder cluster -- so it is dropped before it floods
+# discovery with coincidental matches. Curated cores are trusted and NOT gated.
+_PROVISIONAL_MAX_TOTAL = 3000
 
 
 def _cores_for(e3_upper: str) -> list[str]:
@@ -64,20 +69,24 @@ def _cores_for(e3_upper: str) -> list[str]:
     return []
 
 
-def _structure_ids(http, smiles: str, pages: int) -> list[int]:
-    """Substructure-search SureChEMBL; return the matching chemical ids."""
+def _structure_search(http, smiles: str, pages: int):
+    """Substructure-search SureChEMBL; return (chemical ids newest-first, total
+    match count). ``total`` is how many compounds in all of SureChEMBL contain the
+    query -- the specificity signal used to gate over-generic provisional cores."""
     ids: set[int] = set()
+    total = 0
     for page in range(1, pages + 1):
         data = http.json(API + "/search/structure", method="POST", json_body={
             "struct": smiles, "struct_search_type": "substructure",
             "items_per_page": _IDS_PER_PAGE, "page": page})
+        total = data.get("total") or total
         batch = data.get("chemical_ids") or []
         if not batch:
             break
         ids.update(int(i) for i in batch)
         if len(batch) < _IDS_PER_PAGE:
             break
-    return sorted(ids, reverse=True)      # most recently indexed compounds first
+    return sorted(ids, reverse=True), total     # most recently indexed compounds first
 
 
 def _patents_for(http, chemical_id: int) -> list[dict]:
@@ -133,22 +142,40 @@ def discover(http, ligases, cfg, provisional=None, progress=None, base_i=0,
         if not entries:
             continue
 
-        docs: dict[str, dict] = {}
-        doc_tier: dict[str, str] = {}
-        doc_prov: dict[str, str] = {}
+        # Resolve each core's candidate ids (newest first). Gate provisional cores
+        # by specificity: one matching a huge slice of chemical space carries no
+        # signal and would flood the pool, so drop it. Curated cores are trusted.
+        cursors = []        # [(tier, prov, ids, pointer, used)]
         for smi, tier, prov in entries:
             try:
-                ids = _structure_ids(http, smi, _ID_PAGES)      # newest compounds first
+                ids, total = _structure_search(http, smi, _ID_PAGES)
             except Exception as e:                      # noqa: BLE001
                 log.debug("structure search %r failed: %s", smi, e)
                 continue
-            # Resolve compounds newest-first, skipping the many top ids that carry
-            # no linked document yet, until this core has contributed enough.
-            used = 0
-            for cid in ids:
-                if used >= lookup_budget or len(docs) >= pool_target:
+            if tier == "provisional" and (total == 0 or total >= _PROVISIONAL_MAX_TOTAL):
+                log.info("skipping over-generic provisional core (%d matches): %s", total, smi)
+                continue
+            if ids:
+                cursors.append([tier, prov, ids, 0, 0])
+
+        docs: dict[str, dict] = {}
+        doc_tier: dict[str, str] = {}
+        doc_prov: dict[str, str] = {}
+        # Round-robin across cores so a distinctive core gets a fair share of the
+        # pool instead of the broadest core filling it first.
+        progress_made = True
+        while len(docs) < pool_target and progress_made:
+            progress_made = False
+            for cur in cursors:
+                tier, prov, ids, ptr, used = cur
+                if used >= lookup_budget or ptr >= len(ids):
+                    continue
+                if len(docs) >= pool_target:
                     break
-                used += 1
+                cid = ids[ptr]
+                cur[3] = ptr + 1
+                cur[4] = used + 1
+                progress_made = True
                 try:
                     found = _patents_for(http, cid)
                 except Exception as e:                  # noqa: BLE001
@@ -158,13 +185,11 @@ def discover(http, ligases, cfg, provisional=None, progress=None, base_i=0,
                     u = d.get("ucid") or ""
                     if u and u not in docs:
                         docs[u] = d
-                        doc_tier[u] = tier           # first (curated) core to find it wins
+                        doc_tier[u] = tier
                         doc_prov[u] = prov
                 i += 1
                 if progress:
                     progress(i, n_jobs, "warhead-discovery", lig.key, len(docs), "")
-            if len(docs) >= pool_target:
-                break
 
         ranked = sorted(docs.values(), key=lambda d: -(d.get("pd") or 0))
         kept = 0
