@@ -39,6 +39,16 @@ on:
         description: "Also commit the results into the repo under e3-binder-miner/runs/"
         type: boolean
         default: false
+  # Runs with the default inputs (TRIM21 NEDD4 VHL) whenever the miner or this
+  # workflow changes on these branches; this also works before the workflow is
+  # on the default branch, where the "Run workflow" button lives.
+  push:
+    branches: [claude/compassionate-pasteur-jreqiq]
+    paths:
+      - "e3-binder-miner/e3miner/**"
+      - "e3-binder-miner/scripts/**"
+      - "e3-binder-miner/requirements.txt"
+      - ".github/workflows/e3-binder-miner.yml"
   # Uncomment for an automatic weekly refresh (Mondays 06:17 UTC):
   # schedule:
   #   - cron: "17 6 * * 1"
