@@ -83,6 +83,8 @@ def _md(path, recs, coverage, links, meta):
                 venue = f" — {r.venue}" if r.venue else ""
                 lines.append(f"- [{_mdesc(r.title) or r.url}]({r.url}) ({r.date[:10] or 'n.d.'}{venue}"
                              f"{'; ' + ident if ident else ''}; score {r.score})")
+                if r.extra_links:
+                    lines.append("  - also: " + " · ".join(f"[{_host(u)}]({u})" for u in r.extra_links))
             lines.append("")
     errs = [c for c in coverage if c["error"]]
     if errs:
@@ -93,6 +95,14 @@ def _md(path, recs, coverage, links, meta):
 
 def _mdesc(s):
     return (s or "").replace("[", "(").replace("]", ")").replace("\n", " ")
+
+
+def _host(u):
+    from urllib.parse import urlparse
+    try:
+        return urlparse(u).hostname.replace("www.", "") or "link"
+    except Exception:
+        return "link"
 
 
 def _html(path, recs, coverage, links, meta, compounds=None):

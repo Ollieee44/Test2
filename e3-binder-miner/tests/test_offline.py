@@ -61,6 +61,7 @@ def test_report_writes_all_formats():
     r = Record("VHL ligand <i>VH032</i>", "https://example.org", "europepmc", ARTICLE, "VHL")
     assert r.title == "VHL ligand VH032"
     r.score = score(r, lig)
+    r.extra_links = ["https://www.surechembl.org/patent/US-10787443-B2"]
     with tempfile.TemporaryDirectory() as d:
         out = Path(d)
         write_all(out, [r], [{"source": "europepmc", "ligase": "VHL", "hits": 1, "error": "",
@@ -69,7 +70,10 @@ def test_report_writes_all_formats():
         for f in ("report.html", "links.md", "results.csv", "results.json"):
             assert (out / f).stat().st_size > 0
         assert json.loads((out / "results.json").read_text())["results"][0]["url"] == "https://example.org"
-        assert "https://example.org" in (out / "links.md").read_text()
+        md = (out / "links.md").read_text()
+        assert "https://example.org" in md
+        # extra_links (e.g. SureChEMBL enrichment) must also appear in the link list
+        assert "surechembl.org/patent/US-10787443-B2" in md
 
 
 def test_chem_properties_and_triage():
