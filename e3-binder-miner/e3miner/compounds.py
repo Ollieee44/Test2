@@ -12,11 +12,14 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
+import logging
+
 from . import chem
 from .ligases import Ligase
 from .sources import uniprot_accessions
 from .sources.chembl import targets_for
 
+log = logging.getLogger("e3miner.compounds")
 CHEMBL = "https://www.ebi.ac.uk/chembl/api/data"
 
 
@@ -78,15 +81,19 @@ def from_chembl(http, lig: Ligase, max_compounds: int):
             tids[t["target_chembl_id"]] = t.get("pref_name", "")
     tlist = list(tids)
     seen = {}
-    for b in range(0, len(tlist), 60):
-        batch = tlist[b:b + 60]
+    for b in range(0, len(tlist), 20):
+        batch = tlist[b:b + 20]
         url, params, pages = f"{CHEMBL}/activity.json", {
             "target_chembl_id__in": ",".join(batch),
             "standard_type__in": "Ki,Kd,IC50,EC50,Potency",
             "limit": 1000, "only": "molecule_chembl_id,canonical_smiles,standard_type,"
             "standard_value,standard_units,pchembl_value,document_chembl_id"}, 0
         while url and pages < 25 and len(seen) < max_compounds:
-            d = http.json(url, params=params)
+            try:
+                d = http.json(url, params=params)
+            except Exception as e:   # ChEMBL 500s on deep offset paging; keep partial
+                log.warning("chembl compound paging stopped: %s", e)
+                break
             pages += 1
             for a in d.get("activities", []):
                 sm = a.get("canonical_smiles")
