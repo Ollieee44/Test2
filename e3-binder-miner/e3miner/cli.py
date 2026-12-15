@@ -1,0 +1,105 @@
+"""Command line interface.
+
+Examples
+  python -m e3miner -l TRIM21 -l NEDD4 -l VHL
+  python -m e3miner -l all --since 2018 --max 300 -o runs/all_2018
+  python -m e3miner -l TRIM21 --sources google_patents,europepmc --broad
+  python -m e3miner -l RNF213 --term "mysterin" --term "RNF213"   # ad-hoc ligase
+  python -m e3miner --list
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from datetime import date
+from pathlib import Path
+
+from .ligases import BINDER_TERMS_CORE, BINDER_TERMS_EXTENDED, LIGASES, Ligase, resolve
+from .report import meta_for, summary, write_all
+from .runner import run
+from .sources import ALL, Config
+
+
+def parse(argv):
+    p = argparse.ArgumentParser(prog="e3miner", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("-l", "--ligase", action="append",
+                   help="ligase key, gene or synonym (repeatable); 'all' for the full catalogue")
+    p.add_argument("--term", action="append", default=[],
+                   help="extra synonym(s) for a single --ligase (e.g. an ad-hoc ligase)")
+    p.add_argument("--sources", default="default",
+                   help="comma list of miners, 'default' or 'all'. See --list")
+    p.add_argument("--since", type=int, help="earliest publication / priority year")
+    p.add_argument("--max", type=int, default=500, help="max results per source per ligase")
+    p.add_argument("--broad", action="store_true",
+                   help="search full text instead of title/abstract/claims (more recall, more noise)")
+    p.add_argument("--extended-terms", action="store_true",
+                   help="use the extended binder vocabulary (covalent, fragment, DEL, peptide ...)")
+    p.add_argument("--min-score", type=float, default=0.0,
+                   help="drop results below this relevance score (0-10) from the outputs")
+    p.add_argument("-o", "--out", help="output directory (default runs/<date>_<ligases>)")
+    p.add_argument("--cache", default=str(Path.home() / ".cache" / "e3miner"),
+                   help="HTTP cache directory ('' to disable)")
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--list", action="store_true", help="list ligases and miners, then exit")
+    p.add_argument("-v", "--verbose", action="store_true")
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    a = parse(argv if argv is not None else sys.argv[1:])
+    logging.basicConfig(level=logging.DEBUG if a.verbose else logging.WARNING,
+                        format="%(levelname)s %(name)s: %(message)s")
+    if a.list:
+        print("Miners:")
+        for m in ALL.values():
+            print(f"  {m.NAME:16s} {'(default) ' if m.DEFAULT else '          '}{m.DESCRIPTION}")
+        print("\nLigases:")
+        for l in LIGASES.values():
+            print(f"  {l.key:9s} {l.gene:9s} {l.family:32s} {', '.join(l.terms)}")
+        return 0
+    if not a.ligase:
+        print("give at least one --ligase (or --list)", file=sys.stderr)
+        return 2
+    ligs = resolve(a.ligase)
+    if a.term:
+        if len(ligs) != 1:
+            print("--term needs exactly one --ligase", file=sys.stderr)
+            return 2
+        l = ligs[0]
+        ligs = [Ligase(l.key, l.gene, tuple(dict.fromkeys([*l.terms, *a.term])), l.family)]
+
+    if a.sources == "default":
+        srcs = [n for n, m in ALL.items() if m.DEFAULT]
+    elif a.sources == "all":
+        srcs = list(ALL)
+    else:
+        srcs = [s.strip() for s in a.sources.split(",") if s.strip()]
+        bad = [s for s in srcs if s not in ALL]
+        if bad:
+            print(f"unknown source(s): {bad}; choose from {list(ALL)}", file=sys.stderr)
+            return 2
+
+    cfg = Config(since=a.since, max_results=a.max, broad=a.broad,
+                 context_terms=tuple(BINDER_TERMS_EXTENDED if a.extended_terms else BINDER_TERMS_CORE))
+    out = Path(a.out or f"runs/{date.today().isoformat()}_" + "-".join(l.key for l in ligs)[:60]
+               .replace("/", "_"))
+
+    def prog(i, n, src, lk, hits, err):
+        status = f"ERROR {err[:80]}" if err else f"{hits} hits"
+        print(f"[{i:>3}/{n}] {src:16s} {lk:9s} {status}", file=sys.stderr, flush=True)
+
+    recs, coverage, links, n_raw = run(ligs, srcs, cfg, cache_dir=a.cache or None,
+                                       workers=a.workers, progress=prog)
+    kept = write_all(out, recs, coverage, links, meta_for(ligs, srcs, cfg, n_raw), a.min_score)
+
+    print(f"\n{n_raw} raw hits -> {len(recs)} unique sources ({len(kept)} written)")
+    for (lk, kind), n in sorted(summary(kept).items()):
+        print(f"  {lk:9s} {kind:30s} {n}")
+    print(f"\nOutputs in {out}/: report.html  links.md  results.csv  results.json")
+    fails = [c for c in coverage if c["error"]]
+    if fails:
+        print(f"{len(fails)} searches failed (see links.md / report.html coverage table)")
+    return 0

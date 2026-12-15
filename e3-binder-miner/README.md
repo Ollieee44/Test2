@@ -1,0 +1,105 @@
+# e3-binder-miner
+
+Mines patents, journal articles, preprints, conference abstracts and posters,
+structures, bioactivity databases, clinical trials and press releases for
+**binders of E3 ubiquitin ligases**: small-molecule ligands, PROTAC/degrader
+handles, molecular glues, covalent recruiters and fragments. It covers TRIM21,
+NEDD4, VHL, CRBN, DCAF16, KEAP1, RNF114, FEM1B, KLHDC2 and ~60 more, plus any
+ligase you name. The output is a de-duplicated, relevance-ranked list of **links
+to every source**.
+
+## Quick start
+
+```bash
+cd e3-binder-miner
+pip install -r requirements.txt          # just `requests` (+ beautifulsoup4 for PR Newswire)
+python -m e3miner -l TRIM21 -l NEDD4 -l VHL
+open runs/<date>_TRIM21-NEDD4-VHL/report.html
+```
+
+Every run writes four files:
+
+| file | what |
+|---|---|
+| `report.html` | Self-contained, filterable and sortable table (ligase, source type, miner, min score, free text), with a per-source coverage table and one-click "browse" links that reproduce each search on Europe PMC, PubMed, Google Patents, Google Scholar, PDB and ChEMBL. Exports a filtered CSV. |
+| `links.md` | Every link grouped by ligase, then by source type. |
+| `results.csv` | One row per unique source: title, URL, DOI/PMID/patent number, date, venue/assignee, score, which miners found it, and extra links (PDF, full text, ChEMBL report card ...). |
+| `results.json` | The same, plus the run metadata and coverage log. |
+
+## What gets searched
+
+| miner | covers | notes |
+|---|---|---|
+| `europepmc` | MEDLINE + PMC full text, **preprints** (bioRxiv, medRxiv, ChemRxiv, Research Square), **patents** (EPO/WIPO), meeting abstracts | cursor-paged, up to `--max` |
+| `pubmed` | PubMed / MEDLINE | `NCBI_API_KEY` optional |
+| `openalex` | ~250M works, incl. **conference abstracts** (e.g. AACR/ACS supplements), theses, book chapters | `OPENALEX_API_KEY` optional |
+| `semanticscholar` | Semantic Scholar bulk search | `S2_API_KEY` recommended (otherwise rate limited) |
+| `google_patents` | **Worldwide patents** (US, EP, WO, CN, JP, KR, AU ...) | ligase named in **claims** + binder/degrader term; PDF link included |
+| `chembl` | Every paper/patent with **measured activity** against the ligase, its complexes or ternary (PPI) targets | compound + activity counts per document |
+| `bindingdb` | Curated **affinities** (Ki/Kd/IC50) grouped by source | best affinity + example SMILES |
+| `pdb` | RCSB **structures** of the ligase with a bound small molecule (ions/additives ignored) | with ligand IDs and citation link |
+| `zenodo` | **Posters**, slide decks, datasets | |
+| `figshare` | **Posters**, presentations, journal supplementary data (ACS, RSC, T&F ...) | title-filtered (figshare ignores boolean queries) |
+| `clinicaltrials` | ClinicalTrials.gov trials naming the ligase with degrader/glue terms | |
+| `news` | **Press releases & news**: PR Newswire search, Google News RSS, Bing News RSS | |
+
+Search logic per ligase: *(any ligase synonym)* AND *(ligand OR binder OR inhibitor OR PROTAC OR degrader OR "molecular glue" OR "small molecule" OR recruiter OR handle)*,
+in title/abstract (or claims for patents). Add `--extended-terms` to also use
+covalent, fragment, DEL, chemical probe, peptide, co-crystal and similar terms. Use `--broad` to search
+full text: more recall and more noise.
+
+Each hit gets a 0–10 **relevance score**. It goes up when the ligase is named in
+the title, with binder/degrader vocabulary, for structured (PDB/ChEMBL/BindingDB)
+evidence, and when several independent sources found the same item. The HTML
+report hides results below 3 by default; move the slider to see everything.
+
+## Usage
+
+```bash
+python -m e3miner --list                                  # ligase catalogue + miners
+python -m e3miner -l all --since 2018 --max 300           # whole catalogue
+python -m e3miner -l TRIM21 --sources google_patents,europepmc --broad
+python -m e3miner -l KLHDC2 --extended-terms --min-score 4
+python -m e3miner -l RNF213 --term mysterin --term RNF213 # any ligase not in the catalogue
+```
+
+| option | default | |
+|---|---|---|
+| `-l/--ligase` | | key, gene or synonym (repeatable), or `all` |
+| `--term` | | extra synonym(s) for a single ligase |
+| `--sources` | `default` | comma list, `default` or `all` |
+| `--since YEAR` | none | earliest publication / priority year |
+| `--max N` | 500 | results per source per ligase |
+| `--broad` | off | full-text instead of title/abstract/claims |
+| `--extended-terms` | off | wider binder vocabulary |
+| `--min-score` | 0 | drop low-relevance hits from the outputs |
+| `--cache DIR` | `~/.cache/e3miner` | HTTP cache (7 days); re-runs are fast |
+
+Ligases and synonyms live in `e3miner/ligases.py`. Ambiguous names are
+written in a disambiguated form (e.g. `"CHIP E3"`, `"ITCH ubiquitin"`).
+
+## Adding a source
+
+Create `e3miner/sources/<name>.py` with `NAME`, `DESCRIPTION`, `DEFAULT` and
+`search(http, ligase, cfg)` that yields `Record`s, then add it to `ALL` in
+`e3miner/sources/__init__.py`. The shared `Http` client handles throttling,
+retries and caching.
+
+## Sources that need credentials (not built in yet)
+
+- **Lens.org** patents + scholarly (`api.lens.org`, needs a free token). It is the best
+  addition for patent families and citing literature.
+- **EPO OPS** (`ops.epo.org`, free key). Full-text claims and INPADOC families.
+- **SureChEMBL** for chemistry extracted from patents.
+- A web search API (Brave/SerpAPI/Bing Web) to catch company-hosted poster PDFs
+  (Arvinas, Kymera, C4, Monte Rosa ... investor/science pages).
+- Paywalled sources (Cortellis, Citeline, SciFinder/CAS, Reaxys) are out of scope.
+
+## Caveats
+
+- Google Patents and PR Newswire are queried via their public web endpoints,
+  throttled (≥2 s per request) and cached. Heavy use can still be rate limited.
+- GlobeNewswire and BusinessWire are not searched because their sites block automated
+  access. Google/Bing News usually surface their releases anyway.
+- Relevance scores are heuristic. Short gene names (e.g. Ro52, SPOP) also
+  hit purely biological or clinical papers; filter by score or text in the report.
