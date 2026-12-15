@@ -110,6 +110,7 @@ def _html(path, recs, coverage, links, meta, compounds=None):
              "t": r.title, "u": r.url, "doi": r.doi, "pmid": r.pmid, "pn": r.patent_number,
              "v": r.venue, "a": r.authors, "f": r.found_by, "x": r.extra_links,
              "role": r.role or "", "rr": r.role_reason or "",
+             "wh": r.extra.get("warhead_e3") or [],
              "n": r.snippet[:600]} for r in recs]
     cmpd = []
     for c in (compounds or []):
@@ -248,13 +249,14 @@ function roleOk(r){const v=$("#fr").value;if(v==="")return true;
  if(v==="keep")return r.role!=="handle"&&r.role!=="list";
  return (r.role||"unclear")===v}
 function rows(){const l=$("#fl").value,k=$("#fk").value,s=$("#fs").value,m=+$("#fm").value||0,q=$("#fq").value.toLowerCase();
- return D.filter(r=>(!l||r.l===l)&&roleOk(r)&&(!k||r.k===k)&&(!s||r.f.includes(s))&&r.s>=m&&(!q||(r.t+" "+r.v+" "+r.n+" "+r.pn+" "+r.a).toLowerCase().includes(q)))
+ return D.filter(r=>(!l||r.l===l)&&roleOk(r)&&(!k||r.k===k)&&(!s||r.f.includes(s))&&r.s>=m&&(!q||(r.t+" "+r.v+" "+r.n+" "+r.pn+" "+r.a+" "+((r.wh||[]).join(" ")+(r.wh&&r.wh.length?" warhead":""))).toLowerCase().includes(q)))
  .sort((a,b)=>{const x=a[sortK],y=b[sortK];return (x>y?1:x<y?-1:0)*sortD||(b.d>a.d?1:-1)})}
 function render(){const R=rows();$("#cnt").textContent=`${R.length} shown`;
  $("#tb").innerHTML=R.slice(0,3000).map(r=>{const id=r.pn||(r.doi?"doi:"+r.doi:"")||(r.pmid?"PMID "+r.pmid:"");
  const xl=r.x.map(u=>{let h;try{h=new URL(u).hostname.replace(/^www\./,"")}catch(e){h="link"}return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(h)}</a>`}).join("");
  const ro=r.role?`<span class="ro ${ROLECLS[r.role]||""}" title="${esc(r.rr)}">${esc(ROLELAB[r.role]||r.role)}${r.role==="handle"?" "+esc(r.l):""}</span>`:"";
- return `<tr><td class="num">${r.s}</td><td>${ro}</td><td><span class="chip">${esc(r.l)}</span></td><td>${esc(r.k)}</td><td style="white-space:nowrap">${esc(r.d)}</td>
+ const wh=(r.wh&&r.wh.length)?`<span class="ro ro-h" title="full-text scan found this E3 recruiter warhead named in the patent — review">⚠ ${esc(r.wh.join("/"))} warhead</span>`:"";
+ return `<tr><td class="num">${r.s}</td><td>${ro}${wh}</td><td><span class="chip">${esc(r.l)}</span></td><td>${esc(r.k)}</td><td style="white-space:nowrap">${esc(r.d)}</td>
  <td class="t"><a href="${esc(r.u)}" target="_blank" rel="noopener">${esc(r.t)||esc(r.u)}</a><div class="sn">${esc(id)} · via ${r.f.map(esc).join(", ")}</div>${r.n?`<div class="sn">${esc(r.n.slice(0,280))}${r.n.length>280?"…":""}</div>`:""}<div class="xl">${xl}</div></td>
  <td>${esc(r.v)}</td></tr>`}).join("")+(R.length>3000?`<tr><td colspan=7 class="mut">Showing first 3000 — narrow the filters or use results.csv.</td></tr>`:"")}
 document.querySelectorAll("#view-s th[data-k]").forEach(th=>th.onclick=()=>{const k=th.dataset.k;sortD=k===sortK?-sortD:(k==="s"||k==="d"?-1:1);sortK=k;render()});

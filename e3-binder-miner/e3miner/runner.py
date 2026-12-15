@@ -10,7 +10,7 @@ from urllib.parse import quote, quote_plus
 
 from .http import Http
 from .ligases import Ligase
-from .models import Record, merge, score
+from .models import PATENT, Record, merge, score
 from .sources import ALL, Config, europepmc, google_patents, pubmed
 
 log = logging.getLogger("e3miner")
@@ -54,6 +54,44 @@ def _compounds(http, lig, cfg, source_names, progress, i, n):
     if progress:
         progress(i, n, "compounds", lig.key, len(cs), "; ".join(errs))
     return cs, errs
+
+
+def scan_patents(http, records, searched_e3, limit, progress=None, base_i=0, n_jobs=0):
+    """Full-text warhead scan of the top-`limit` patent records (by score).
+
+    A patent found by a ligase-name search can still carry an E3 recruiter
+    warhead that is only visible in its description/examples (e.g. a STAT6
+    degrader built on a VHL ligand). Keyword search over title/abstract/claims
+    cannot see that; fetching the full text and running `warhead_scan` can. For
+    each patent that names a recruiter warhead we record `extra['warhead_e3']`,
+    note it in `role_reason`, and — when the warhead recruits one of the E3s
+    being searched — mark the record a 'handle' (this E3's warhead used to
+    degrade another protein) so it is surfaced as a recruiter, flagged for
+    review, rather than left 'unclear'. Returns the number of patents tagged."""
+    from . import patent_text, warhead_scan
+    pats = sorted((r for r in records if r.kind == PATENT and r.patent_number),
+                  key=lambda r: -r.score)[:max(0, limit)]
+    tagged = 0
+    for j, r in enumerate(pats):
+        try:
+            text = patent_text.fetch_text(http, r.patent_number)
+            e3s = warhead_scan.scan_patent(text).get("e3") or [] if text else []
+        except Exception as e:
+            log.debug("patent scan %s failed: %s", r.patent_number, e)
+            e3s = []
+        if e3s:
+            tagged += 1
+            r.extra["warhead_e3"] = e3s
+            note = "carries " + "/".join(e3s) + " recruiter warhead (full-text scan)"
+            if any(e in searched_e3 for e in e3s) and r.role in ("", "unclear", "list"):
+                r.role = "handle"
+                r.role_reason = note
+            elif note not in (r.role_reason or ""):
+                r.role_reason = (r.role_reason + "; " if r.role_reason else "") + note
+        if progress:
+            progress(base_i + j + 1, n_jobs, "patent-scan", r.patent_number,
+                     len(e3s), "")
+    return tagged
 
 
 def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
@@ -112,6 +150,10 @@ def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
     merged = merge(records)
     from . import role, surechembl
     role.annotate(merged, {l.key: l for l in ligases})
+    if cfg.scan_patents:
+        searched_e3 = {l.key.upper() for l in ligases}
+        n = scan_patents(http, merged, searched_e3, cfg.scan_patents, progress=progress)
+        log.info("patent full-text warhead scan tagged %d patent(s)", n)
     surechembl.enrich(merged)
     links = {l.key: browse_links(l, cfg) for l in ligases}
     return {"records": merged, "coverage": coverage, "links": links,

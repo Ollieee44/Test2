@@ -319,6 +319,91 @@ def test_warhead_crosstarget_plumbing():
     assert c2.to_dict()["target"] == "Estrogen receptor"
 
 
+_PATENT_HTML = """<html><head><title>x</title><script>junk()</script></head><body>
+<section itemprop="abstract"><div>Pyrimidine derivatives as STAT6 degraders and their use.</div></section>
+<section itemprop="description">
+<div class="description-paragraph">EXAMPLE 1</div>
+<div class="description-paragraph">(2S,4R)-4-hydroxypyrrolidine-2-carboxamide, N-ethyl-S-methylsulfonimidoyl phenyl ...</div>
+</section>
+<section itemprop="claims"><div>1. A compound of formula (I) which degrades STAT6.</div></section>
+</body></html>"""
+
+
+_CLEAN_HTML = ("<section itemprop=\"description\"><div>A kinase inhibitor of "
+               "formula (I); pyrimidine core. No E3 ligase recruiter.</div></section>")
+
+
+class _FakeHttp:
+    def __init__(self, html, by_url=None):
+        self.html = html                      # default page
+        self.by_url = by_url or {}            # substring -> page
+        self.calls = []
+
+    def text(self, url, *a, **k):
+        self.calls.append(url)
+        for frag, page in self.by_url.items():
+            if frag in url:
+                return page
+        return self.html
+
+
+def test_patent_text_extract():
+    from e3miner import patent_text
+    txt = patent_text.extract(_PATENT_HTML)
+    assert "hydroxypyrrolidine-2-carboxamide" in txt       # description captured
+    assert "degrades STAT6" in txt                          # claims captured
+    assert "junk()" not in txt                               # script stripped
+    # a VHL run's full-text scan then flags the recruiter
+    from e3miner import warhead_scan
+    assert "VHL" in warhead_scan.scan_patent(txt)["e3"]
+
+
+def test_scan_patents_enrichment():
+    """A patent found under VHL whose warhead is only in the description gets
+    tagged and promoted to 'handle', without any live network."""
+    from e3miner import runner
+    from e3miner.models import Record, PATENT
+    r = Record("Pyrimidine derivatives as STAT6 degraders",
+               "https://patents.google.com/patent/WO2026215237A1/en",
+               "google_patents", PATENT, "VHL",
+               patent_number="WO2026215237A1", role="unclear")
+    r.score = 6.0
+    # an unrelated patent with no warhead must be left untouched
+    clean = Record("Some kinase inhibitor", "https://patents.google.com/patent/WOxxxx/en",
+                   "google_patents", PATENT, "VHL", patent_number="WOxxxx", role="unclear")
+    http = _FakeHttp(_CLEAN_HTML, by_url={"WO2026215237A1": _PATENT_HTML})
+    n = runner.scan_patents(http, [r, clean], {"VHL"}, limit=10)
+    assert n == 1
+    assert r.extra.get("warhead_e3") == ["VHL"]
+    assert r.role == "handle" and "recruiter warhead" in r.role_reason
+    assert clean.extra.get("warhead_e3") is None and clean.role == "unclear"
+    # the flag reaches the HTML report and is text-searchable
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d)
+        write_all(out, [r, clean], [], {}, meta_for([resolve(["VHL"])[0]], ["google_patents"],
+                  Config(), 2))
+        h = (out / "report.html").read_text()
+        assert "warhead" in h and "WO2026215237A1" in h
+        rj = json.loads((out / "results.json").read_text())["results"]
+        assert any(x.get("extra", {}).get("warhead_e3") == ["VHL"] for x in rj)
+
+
+def test_scan_patents_limit_and_offswitch():
+    from e3miner import runner
+    from e3miner.models import Record, PATENT
+    from e3miner.sources import Config
+    recs = [Record(f"P{i}", f"https://patents.google.com/patent/WO{i}/en",
+                   "google_patents", PATENT, "VHL", patent_number=f"WO{i}") for i in range(5)]
+    for i, r in enumerate(recs):
+        r.score = float(i)                       # WO4 highest score
+    http = _FakeHttp(_PATENT_HTML)
+    runner.scan_patents(http, recs, {"VHL"}, limit=2)
+    assert len(http.calls) == 2                   # only the top-2 by score fetched
+    assert http.calls[0].endswith("WO4/en")
+    # scan_patents defaults to off in Config (no behaviour change for normal runs)
+    assert Config().scan_patents == 0
+
+
 def test_surechembl_ucid():
     from e3miner.surechembl import ucid, patent_url
     assert ucid("US10787443B2") == "US-10787443-B2"

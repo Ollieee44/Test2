@@ -19,6 +19,7 @@ class Config:
     max_results: int = 500            # per source per ligase
     broad: bool = False               # search full text rather than title/abstract
     context_terms: tuple[str, ...] = tuple(BINDER_TERMS_CORE)
+    scan_patents: int = 0             # full-text warhead-scan the top-N patent hits (0 = off)
 
 
 def q(term: str) -> str:

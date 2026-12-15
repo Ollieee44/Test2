@@ -41,6 +41,10 @@ def parse(argv):
                    help="drop results below this relevance score (0-10) from the outputs")
     p.add_argument("--no-compounds", action="store_true",
                    help="skip compound-level SMILES / property extraction (ChEMBL + BindingDB)")
+    p.add_argument("--scan-patents", type=int, nargs="?", const=50, default=0, metavar="N",
+                   help="full-text warhead-scan the top-N patent hits (by score; default 50) "
+                        "and flag those that NAME a VHL/CRBN recruiter warhead only in their "
+                        "description/examples. Adds one patent-page fetch each (throttled).")
     p.add_argument("--role", choices=["any", "target", "not-handle"], default="any",
                    help="filter by the ligase's role: 'target' keeps only hits where the "
                         "ligase is the binder's target; 'not-handle' also drops handle/"
@@ -140,7 +144,8 @@ def main(argv=None):
             return 2
 
     cfg = Config(since=a.since, max_results=a.max, broad=a.broad,
-                 context_terms=tuple(BINDER_TERMS_EXTENDED if a.extended_terms else BINDER_TERMS_CORE))
+                 context_terms=tuple(BINDER_TERMS_EXTENDED if a.extended_terms else BINDER_TERMS_CORE),
+                 scan_patents=a.scan_patents)
     out = Path(a.out or f"runs/{date.today().isoformat()}_" + "-".join(l.key for l in ligs)[:60]
                .replace("/", "_"))
 
