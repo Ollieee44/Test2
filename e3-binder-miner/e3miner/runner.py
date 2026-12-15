@@ -49,7 +49,7 @@ def browse_links(lig: Ligase, cfg: Config) -> dict[str, str]:
 
 def _compounds(http, lig, cfg, source_names, progress, i, n):
     from . import compounds
-    srcs = [s for s in ("chembl", "bindingdb") if s in source_names]
+    srcs = [s for s in ("chembl", "bindingdb", "pdb") if s in source_names]
     cs, errs = compounds.collect(http, lig, srcs, cfg.max_results * 8)
     if progress:
         progress(i, n, "compounds", lig.key, len(cs), "; ".join(errs))
@@ -107,7 +107,7 @@ def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
         cache_dir=None, workers: int = 8, progress=None, with_compounds=True):
     http = Http(cache_dir=cache_dir)
     mods = [ALL[s] for s in source_names]
-    want_cmpd = with_compounds and any(s in source_names for s in ("chembl", "bindingdb"))
+    want_cmpd = with_compounds and any(s in source_names for s in ("chembl", "bindingdb", "pdb"))
     jobs, records, coverage, compounds, cmpd_errs = [], [], [], [], []
     with ThreadPoolExecutor(max_workers=workers) as ex:
         n_jobs = len(ligases) * len(mods) + (len(ligases) if want_cmpd else 0)

@@ -300,6 +300,99 @@ def from_chembl_warhead(http, lig: Ligase, max_keep: int = 25, max_candidates: i
     return out
 
 
+_PDB_LIGAND_GQL = """query($ids:[String!]!){entries(entry_ids:$ids){rcsb_id
+ rcsb_accession_info{initial_release_date}
+ nonpolymer_entities{pdbx_entity_nonpoly{comp_id name}
+  nonpolymer_comp{chem_comp{id formula_weight}
+   rcsb_chem_comp_descriptor{SMILES_stereo SMILES}}}}}"""
+
+# A bound non-polymer below this molecular weight is almost certainly a buffer /
+# additive / ion / tiny fragment, not a ligand worth seeding a warhead from.
+_PDB_MIN_MW = 150.0
+# Metals / metalloids: a species containing one is an ion or metal complex
+# (e.g. cobalt hexammine, a crystallisation additive), not an organic ligand.
+_METALS = set("Li Be Na Mg Al K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Rb Sr Y "
+              "Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te Cs Ba La Ce Hf Ta W Re Os Ir "
+              "Pt Au Hg Tl Pb Bi Gd Eu Sm".split())
+
+
+def _is_organic_ligand(smiles: str) -> bool:
+    """A real small-molecule ligand: parses, contains carbon, and has no metal
+    (so metal ions / organometallic additives are excluded)."""
+    from rdkit import Chem
+    m = Chem.MolFromSmiles(smiles or "")
+    if m is None:
+        return False
+    syms = {a.GetSymbol() for a in m.GetAtoms()}
+    return "C" in syms and not (syms & _METALS)
+
+
+def from_pdb(http, lig: Ligase, max_compounds: int):
+    """Small-molecule ligands bound in RCSB PDB structures of the ligase, with
+    SMILES from each ligand's chemical component. A co-crystal is ground-truth
+    evidence that the compound binds the ligase, so these are prime seeds for
+    warhead derivation -- especially for an E3 whose ligand was solved before it
+    reached ChEMBL/BindingDB. One Compound per distinct ligand (comp_id)."""
+    from .sources.pdb import GRAPHQL, IGNORE, SEARCH
+    genes = [lig.gene, *lig.extra_genes]
+    gene_nodes = [{"type": "terminal", "service": "text", "parameters": {
+        "attribute": "rcsb_entity_source_organism.rcsb_gene_name.value",
+        "operator": "exact_match", "value": g}} for g in genes]
+    query = {
+        "query": {"type": "group", "logical_operator": "and", "nodes": [
+            {"type": "group", "logical_operator": "or", "nodes": gene_nodes},
+            {"type": "terminal", "service": "text", "parameters": {
+                "attribute": "rcsb_entry_info.nonpolymer_entity_count",
+                "operator": "greater", "value": 0}},
+        ]},
+        "return_type": "entry",
+        "request_options": {"paginate": {"start": 0, "rows": 10000},
+                            "sort": [{"sort_by": "rcsb_accession_info.initial_release_date",
+                                      "direction": "desc"}]},
+    }
+    try:
+        res = http.json(SEARCH, method="POST", json_body=query)
+    except Exception as e:                              # 204 / no hits => empty body
+        if "Expecting value" in str(e):
+            return []
+        raise
+    ids = [r["identifier"] for r in res.get("result_set", [])]
+    out, seen = [], set()
+    for i in range(0, len(ids), 100):
+        data = http.json(GRAPHQL, method="POST",
+                         json_body={"query": _PDB_LIGAND_GQL, "variables": {"ids": ids[i:i + 100]}})
+        for e in (data.get("data") or {}).get("entries") or []:
+            pid = e["rcsb_id"]
+            for n in e.get("nonpolymer_entities") or []:
+                np = n.get("pdbx_entity_nonpoly") or {}
+                comp = np.get("comp_id")
+                if not comp or comp in IGNORE or comp in seen:
+                    continue
+                nc = n.get("nonpolymer_comp") or {}
+                desc = nc.get("rcsb_chem_comp_descriptor") or {}
+                smi = desc.get("SMILES_stereo") or desc.get("SMILES")
+                if not smi:
+                    continue
+                mw = (nc.get("chem_comp") or {}).get("formula_weight") or 0
+                if mw and mw < _PDB_MIN_MW:
+                    continue
+                try:
+                    if not _is_organic_ligand(smi):
+                        continue
+                except Exception:                       # noqa: BLE001 (no RDKit: keep it)
+                    pass
+                seen.add(comp)
+                out.append(_finish(
+                    lig.key, smi, "pdb",
+                    f"https://www.rcsb.org/ligand/{comp}",
+                    f"https://www.rcsb.org/structure/{pid}",
+                    (np.get("name") or comp)[:120], "", "", None, None, "",
+                    {}, assay_code="", assay_desc=f"bound ligand in PDB {pid}"))
+                if len(out) >= max_compounds:
+                    return out
+    return out
+
+
 def collect(http, lig: Ligase, sources: list[str], max_compounds: int = 4000):
     out, err = [], []
     if "chembl" in sources:
@@ -312,6 +405,11 @@ def collect(http, lig: Ligase, sources: list[str], max_compounds: int = 4000):
             out += list(from_bindingdb(http, lig, max_compounds))
         except Exception as e:
             err.append(f"bindingdb-compounds/{lig.key}: {type(e).__name__}: {e}"[:200])
+    if "pdb" in sources:
+        try:
+            out += list(from_pdb(http, lig, max_compounds))
+        except Exception as e:
+            err.append(f"pdb-compounds/{lig.key}: {type(e).__name__}: {e}"[:200])
     return dedup(out), err
 
 

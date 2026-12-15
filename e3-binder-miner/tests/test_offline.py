@@ -567,6 +567,60 @@ def test_warhead_discovery_provisional():
     assert r.role == "handle" and "provisional auto-murcko" in r.role_reason
 
 
+class _FakePdbHttp:
+    """Fake RCSB layer: /query returns entry ids, /graphql returns entries with
+    their non-polymer ligands + descriptors."""
+
+    def __init__(self, ids, entries):
+        self.ids = ids
+        self.entries = entries
+
+    def json(self, url, params=None, method="GET", json_body=None, **k):
+        if "search.rcsb.org" in url:
+            return {"result_set": [{"identifier": i} for i in self.ids]}
+        if "graphql" in url:
+            return {"data": {"entries": self.entries}}
+        return {}
+
+
+def _np(comp, name, smiles, mw):
+    return {"pdbx_entity_nonpoly": {"comp_id": comp, "name": name},
+            "nonpolymer_comp": {"chem_comp": {"id": comp, "formula_weight": mw},
+                                "rcsb_chem_comp_descriptor": {"SMILES_stereo": smiles,
+                                                              "SMILES": smiles}}}
+
+
+def test_from_pdb_ligands():
+    """PDB co-crystal ligands become pdb-source Compounds with SMILES; buffers,
+    sub-150-Da fragments and duplicate comp_ids are dropped."""
+    from e3miner import compounds as cm
+    lig = resolve(["VHL"])[0]
+    thalidomide = "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1"
+    entries = [
+        {"rcsb_id": "1AAA", "rcsb_accession_info": {"initial_release_date": "2024-01-01"},
+         "nonpolymer_entities": [
+             _np("LIG", "a real ligand", thalidomide, 258.2),
+             _np("GOL", "glycerol", "OCC(O)CO", 92.1),          # buffer (IGNORE)
+             _np("TNY", "tiny fragment", "CCO", 46.0),          # < 150 Da
+             _np("NCO", "cobalt hexammine", "[NH3][Co+3]([NH3])([NH3])([NH3])([NH3])[NH3]", 161.1),  # metal
+         ]},
+        {"rcsb_id": "2BBB", "rcsb_accession_info": {"initial_release_date": "2023-01-01"},
+         "nonpolymer_entities": [_np("LIG", "a real ligand", thalidomide, 258.2)]},  # dup comp_id
+    ]
+    http = _FakePdbHttp(ids=["1AAA", "2BBB"], entries=entries)
+    out = cm.from_pdb(http, lig, max_compounds=10)
+    assert len(out) == 1                                        # one distinct organic ligand
+    assert all("Co" not in c.smiles for c in out)              # metal complex dropped
+    c = out[0]
+    assert c.source == "pdb" and c.smiles == thalidomide and c.ligase == "VHL"
+    assert c.pchembl is None and c.affinity_nM is None         # co-crystal, no measured affinity
+    assert c.inchikey                                          # properties computed
+    assert "rcsb.org/ligand/LIG" in c.source_url
+    # and such a compound is eligible as a PDB seed in warhead_seed
+    from e3miner import warhead_seed as ws
+    assert ws._is_direct_binder(c, "VHL")
+
+
 def test_discovery_gate_and_round_robin():
     """An over-generic provisional core is dropped by the specificity gate, and
     the remaining cores share the pool round-robin so a distinctive core is not
