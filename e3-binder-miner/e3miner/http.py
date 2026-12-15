@@ -28,6 +28,7 @@ HOST_DELAY = {
     "api.semanticscholar.org": 1.2,
     "api.openalex.org": 0.6,
     "www.ebi.ac.uk": 0.2,
+    "www.surechembl.org": 0.8,            # structure search / Solr: throttles under rapid fire
     "zenodo.org": 1.0,
     "api.figshare.com": 0.5,
     "bindingdb.org": 1.0,

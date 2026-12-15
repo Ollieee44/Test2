@@ -117,6 +117,15 @@ def classify(rec: Record, lig: Ligase) -> tuple[str, str]:
     if rec.kind in (STRUCTURE, BIOACTIVITY):
         return TARGET, "measured/solved against the ligase"
 
+    # Structure-level evidence beats the text heuristic: a patent surfaced by
+    # SureChEMBL substructure discovery demonstrably discloses this E3's recruiter
+    # warhead, even when the ligase is named in no searchable field. Flag it as a
+    # handle for manual verification (the full-text scan may refine the reason).
+    disc_e3 = rec.extra.get("warhead_substructure_e3")
+    if disc_e3 and disc_e3.upper() == lig.key.upper():
+        return HANDLE, (f"carries {disc_e3.upper()} recruiter warhead "
+                        "(SureChEMBL substructure match — review)")
+
     title = rec.title or ""
     body = f"{rec.snippet} {rec.extra.get('keywords', '')}"
     lig_re = _lig_name_re(lig)

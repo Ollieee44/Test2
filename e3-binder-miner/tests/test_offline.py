@@ -413,6 +413,99 @@ def test_surechembl_ucid():
     assert patent_url("US10787443B2") == "https://www.surechembl.org/patent/US-10787443-B2"
 
 
+class _FakeSure:
+    """Fake SureChEMBL REST layer for the discovery source: POST /search/structure
+    returns chemical ids; GET /search/documents_for_structures returns the docs
+    mapped to the single chemical id requested."""
+
+    def __init__(self, ids, docs_by_id):
+        self.ids = list(ids)
+        self.docs_by_id = docs_by_id
+        self.structure_queries = []
+        self.resolved = []
+
+    def json(self, url, params=None, method="GET", json_body=None, **k):
+        if url.endswith("/search/structure"):
+            self.structure_queries.append(json_body)
+            return {"chemical_ids": list(self.ids), "total": len(self.ids)}
+        if url.endswith("/search/documents_for_structures"):
+            cid = None
+            for key, val in (params or []):
+                if key == "chemicalIds":
+                    cid = int(val)
+            self.resolved.append(cid)
+            docs = self.docs_by_id.get(cid, [])
+            return {"numFound": len(docs), "docs": docs}
+        return {}
+
+
+_STAT6_DOC = {"ucid": "WO-2026215237-A1", "pd": 20261029,
+              "ttl_en": ["HETEROCYCLIC DERIVATIVE AND USE THEREOF"],
+              "pa": ["ALMIRALL SA", "UNIV DUNDEE"]}
+_OLD_DOC = {"ucid": "WO-2018170250-A1", "pd": 20180920,
+            "ttl_en": ["BRD4 degrader"], "pa": ["SOME CO"]}
+
+
+def test_warhead_discovery():
+    """SureChEMBL substructure discovery surfaces a warhead-bearing patent that
+    names no ligase in a searchable field, newest first, flagged for review."""
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["VHL"])[0]
+    # highest chemical id is the recently-indexed STAT6 compound
+    http = _FakeSure(ids=[101, 42506729],
+                     docs_by_id={42506729: [_STAT6_DOC, _OLD_DOC], 101: [_OLD_DOC]})
+    recs = disc.discover(http, [lig], Config(discover_warheads=5))
+    # structure search ran once per VHL warhead core; highest id resolved first
+    assert http.structure_queries and http.structure_queries[0]["struct_search_type"] == "substructure"
+    assert http.resolved[0] == 42506729
+    assert [r.patent_number for r in recs][0] == "WO2026215237A1"       # newest first
+    r = recs[0]
+    assert r.kind == PATENT and r.ligase == "VHL" and r.source == "surechembl_structure"
+    assert r.role == "handle" and r.extra["warhead_substructure_e3"] == "VHL"
+    assert r.extra["warhead_e3"] == ["VHL"]
+    assert "surechembl.org/patent/WO-2026215237-A1" in r.url
+    assert r.venue == "ALMIRALL SA"
+    # no duplicate patents
+    assert len(recs) == len({x.patent_number for x in recs})
+
+
+def test_warhead_discovery_since_and_offswitch():
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["VHL"])[0]
+    http = _FakeSure(ids=[42506729], docs_by_id={42506729: [_STAT6_DOC, _OLD_DOC]})
+    # since-filter drops the 2018 patent, keeps the 2026 one
+    recs = disc.discover(http, [lig], Config(discover_warheads=5, since=2024))
+    assert [r.patent_number for r in recs] == ["WO2026215237A1"]
+    # off by default -> no network touched at all
+    http2 = _FakeSure(ids=[1], docs_by_id={})
+    assert disc.discover(http2, [lig], Config()) == []
+    assert http2.structure_queries == []
+
+
+def test_warhead_discovery_classify_and_scan():
+    """A discovery record is classified 'handle' by its substructure evidence
+    (before any full-text scan), and scan_patents always scans it regardless of
+    its keyword score."""
+    from e3miner import role, runner
+    lig = resolve(["VHL"])[0]
+    r = Record("HETEROCYCLIC DERIVATIVE AND USE THEREOF",
+               "https://www.surechembl.org/patent/WO-2026215237-A1",
+               "surechembl_structure", PATENT, "VHL",
+               patent_number="WO2026215237A1",
+               extra={"warhead_substructure_e3": "VHL", "warhead_e3": ["VHL"]})
+    r.score = 0.0                                     # keyword score would exclude it
+    role.annotate([r], {"VHL": lig})
+    assert r.role == "handle" and "SureChEMBL substructure match" in r.role_reason
+    # a high-scoring decoy would normally monopolise a limit=1 scan; the discovery
+    # record is scanned anyway
+    decoy = Record("Decoy", "https://patents.google.com/patent/WOdecoy/en",
+                   "google_patents", PATENT, "VHL", patent_number="WOdecoy")
+    decoy.score = 9.0
+    http = _FakeHttp(_PATENT_HTML, by_url={"WO2026215237A1": _PATENT_HTML})
+    runner.scan_patents(http, [decoy, r], {"VHL"}, limit=1)
+    assert any("WO2026215237A1" in u for u in http.calls)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

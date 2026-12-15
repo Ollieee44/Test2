@@ -45,6 +45,13 @@ def parse(argv):
                    help="full-text warhead-scan the top-N patent hits (by score; default 50) "
                         "and flag those that NAME a VHL/CRBN recruiter warhead only in their "
                         "description/examples. Adds one patent-page fetch each (throttled).")
+    p.add_argument("--discover-warheads", type=int, nargs="?", const=25, default=0, metavar="N",
+                   help="SureChEMBL warhead-substructure discovery: substructure-search "
+                        "SureChEMBL for each E3's recruiter warhead core and surface the N "
+                        "most recent patents that disclose it (default 25) as candidate hits, "
+                        "even when the ligase is named in no searchable field (title/abstract/"
+                        "claims) — e.g. degraders built on a VHL ligand. Flagged for review; "
+                        "pairs well with --scan-patents, which then confirms the warhead.")
     p.add_argument("--role", choices=["any", "target", "not-handle"], default="any",
                    help="filter by the ligase's role: 'target' keeps only hits where the "
                         "ligase is the binder's target; 'not-handle' also drops handle/"
@@ -145,7 +152,7 @@ def main(argv=None):
 
     cfg = Config(since=a.since, max_results=a.max, broad=a.broad,
                  context_terms=tuple(BINDER_TERMS_EXTENDED if a.extended_terms else BINDER_TERMS_CORE),
-                 scan_patents=a.scan_patents)
+                 scan_patents=a.scan_patents, discover_warheads=a.discover_warheads)
     out = Path(a.out or f"runs/{date.today().isoformat()}_" + "-".join(l.key for l in ligs)[:60]
                .replace("/", "_"))
 

@@ -1,0 +1,183 @@
+"""SureChEMBL warhead-substructure discovery.
+
+Keyword patent search sees only a patent's title, abstract, claims and CPC codes.
+A patent that builds its degraders on a VHL or CRBN recruiter warhead but never
+names the ligase in any of those fields -- e.g. WO2026215237A1, whose only
+VHL / CRBN mentions sit in the description's ligand-definition boilerplate -- is
+therefore invisible to a normal ligase-keyed search, however important the
+warhead is.
+
+SureChEMBL (EBI) extracts the chemical structures from patent full text *and*
+images, so those warhead-bearing compounds ARE in its index even when the ligase
+name is not searchable. This module turns that into a discovery source:
+
+  1. substructure-search SureChEMBL for each searched E3's curated recruiter core
+     (``warheads.WARHEAD_SUBSTRUCTURE``);
+  2. map the matching compounds back to the patents that disclose them;
+  3. emit the most recent of those patents as candidate ``PATENT`` records,
+     already flagged as carrying that E3's warhead (structure-level evidence).
+
+The runner's full-text warhead scan (``runner.scan_patents``) then fetches each
+candidate, confirms the recruiter in the description/examples, and upgrades the
+flag -- so a patent written "this way" is surfaced for manual verification rather
+than silently missed.
+
+API (surechembl.org REST, OpenAPI 3.1), as probed live:
+  POST /api/search/structure
+       body {struct, struct_search_type:"substructure", items_per_page, page}
+       -> {chemical_ids:[int], total}
+       ``total`` is capped at 10000; the returned ids span old and recent
+       compounds, and SureChEMBL ids increase with indexing date, so the highest
+       ids are the most-recently-disclosed compounds (i.e. the newest patents).
+  GET  /api/search/documents_for_structures?chemicalIds=<id>&itemsPerPage=<n>
+       -> {numFound, docs:[{ucid, pd:int YYYYMMDD, ttl_en:[str], pa:[assignee]}]}
+       Only a SINGLE chemicalId per request is honoured reliably (passing several
+       returns an empty result set), so compounds are resolved one at a time.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from .models import PATENT, Record
+from .warheads import WARHEAD_SUBSTRUCTURE
+
+log = logging.getLogger("e3miner.surechembl_discovery")
+
+API = "https://www.surechembl.org/api"
+
+# How hard to dig, per unit of cfg.discover_warheads (the number of patents the
+# user wants surfaced per E3). Kept modest: this is an opt-in, network-heavy path.
+# Note: many of the very highest (newest) chemical ids are not yet linked to a
+# published document, so we must resolve PAST the empty ones, skipping them, until
+# enough patents accumulate -- not just take a fixed slice of the top ids.
+_ID_PAGES = 3            # structure-search pages to union per core (items_per_page each)
+_IDS_PER_PAGE = 1000     # compounds per structure-search page
+_DOCS_PER_COMPOUND = 60  # patents to pull back per compound
+_LOOKUP_BUDGET = 60      # max compound->documents lookups per warhead core
+
+
+def _cores_for(e3_upper: str) -> list[str]:
+    for key, smis in WARHEAD_SUBSTRUCTURE.items():
+        if key.upper() == e3_upper:
+            return list(smis)
+    return []
+
+
+def _structure_ids(http, smiles: str, pages: int) -> list[int]:
+    """Substructure-search SureChEMBL; return the matching chemical ids."""
+    ids: set[int] = set()
+    for page in range(1, pages + 1):
+        data = http.json(API + "/search/structure", method="POST", json_body={
+            "struct": smiles, "struct_search_type": "substructure",
+            "items_per_page": _IDS_PER_PAGE, "page": page})
+        batch = data.get("chemical_ids") or []
+        if not batch:
+            break
+        ids.update(int(i) for i in batch)
+        if len(batch) < _IDS_PER_PAGE:
+            break
+    return sorted(ids, reverse=True)      # most recently indexed compounds first
+
+
+def _patents_for(http, chemical_id: int) -> list[dict]:
+    data = http.json(API + "/search/documents_for_structures", params=[
+        ("chemicalIds", str(chemical_id)), ("itemsPerPage", str(_DOCS_PER_COMPOUND))])
+    return data.get("docs") or []
+
+
+def _pn_from_ucid(ucid: str) -> str:
+    """SureChEMBL UCID -> publication number, e.g. 'WO-2026215237-A1' ->
+    'WO2026215237A1'."""
+    return (ucid or "").replace("-", "")
+
+
+def discover(http, ligases, cfg, progress=None, base_i=0, n_jobs=0) -> list[Record]:
+    """Candidate PATENT records for patents that disclose a searched E3's
+    recruiter warhead as a substructure, newest first.
+
+    Driven by ``cfg.discover_warheads`` (0 = off): the number of patents to
+    surface per E3. Each record is tagged ``extra['warhead_substructure_e3']``
+    and ``extra['warhead_e3']`` so the report flags it and the full-text scan
+    picks it up regardless of keyword score."""
+    limit = int(getattr(cfg, "discover_warheads", 0) or 0)
+    if limit <= 0:
+        return []
+
+    out: list[Record] = []
+    seen: set[str] = set()
+    i = base_i
+    # size the dig to how many patents the caller wants, with a floor
+    lookup_budget = max(_LOOKUP_BUDGET, limit * 4)
+    pool_target = max(limit * 6, 30)
+
+    for lig in ligases:
+        cores = _cores_for(lig.key.upper())
+        if not cores:
+            continue
+
+        docs: dict[str, dict] = {}
+        for smi in cores:
+            try:
+                ids = _structure_ids(http, smi, _ID_PAGES)      # newest compounds first
+            except Exception as e:                      # noqa: BLE001
+                log.debug("structure search %r failed: %s", smi, e)
+                continue
+            # Resolve compounds newest-first, skipping the many top ids that carry
+            # no linked document yet, until this core has contributed enough.
+            used = 0
+            for cid in ids:
+                if used >= lookup_budget or len(docs) >= pool_target:
+                    break
+                used += 1
+                try:
+                    found = _patents_for(http, cid)
+                except Exception as e:                  # noqa: BLE001
+                    log.debug("documents_for_structures %s failed: %s", cid, e)
+                    found = []
+                for d in found:
+                    u = d.get("ucid") or ""
+                    if u and u not in docs:
+                        docs[u] = d
+                i += 1
+                if progress:
+                    progress(i, n_jobs, "warhead-discovery", lig.key, len(docs), "")
+            if len(docs) >= pool_target:
+                break
+
+        ranked = sorted(docs.values(), key=lambda d: -(d.get("pd") or 0))
+        kept = 0
+        for d in ranked:
+            if kept >= limit:
+                break
+            pd = d.get("pd") or 0
+            year = pd // 10000 if pd else 0
+            if cfg.since and year and year < cfg.since:
+                continue
+            u = d.get("ucid") or ""
+            pn = _pn_from_ucid(u)
+            if not pn or pn in seen:
+                continue
+            seen.add(pn)
+            title = (d.get("ttl_en") or [""])[0] or pn
+            assignee = (d.get("pa") or [""])[0]
+            e3u = lig.key.upper()
+            out.append(Record(
+                title=title, source="surechembl_structure", kind=PATENT,
+                ligase=lig.key,
+                url=f"https://www.surechembl.org/patent/{u}",
+                date=str(year) if year else "",
+                patent_number=pn, venue=assignee,
+                snippet=(f"SureChEMBL extracted a compound carrying the {e3u} "
+                         "recruiter-warhead substructure from this patent; the "
+                         "ligase is not necessarily named in its title/abstract/"
+                         "claims. Flagged for manual verification."),
+                extra={"discovery": "surechembl_warhead_substructure",
+                       "warhead_substructure_e3": e3u,
+                       "warhead_e3": [e3u]},
+                role="handle",
+                role_reason=(f"carries {e3u} recruiter warhead "
+                             "(SureChEMBL substructure match — review)"),
+            ))
+            kept += 1
+    return out

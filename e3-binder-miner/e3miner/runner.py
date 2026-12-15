@@ -71,6 +71,15 @@ def scan_patents(http, records, searched_e3, limit, progress=None, base_i=0, n_j
     from . import patent_text, warhead_scan
     pats = sorted((r for r in records if r.kind == PATENT and r.patent_number),
                   key=lambda r: -r.score)[:max(0, limit)]
+    # Always full-text scan SureChEMBL substructure-discovery hits, whatever their
+    # keyword score: they were found precisely because they carry a warhead, so
+    # the scan is what confirms it in the description/examples.
+    chosen = {id(r) for r in pats}
+    for r in records:
+        if r.kind == PATENT and r.patent_number and r.extra.get("warhead_substructure_e3") \
+                and id(r) not in chosen:
+            pats.append(r)
+            chosen.add(id(r))
     tagged = 0
     for j, r in enumerate(pats):
         try:
@@ -147,6 +156,19 @@ def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
     if with_compounds:
         from . import warheads
         compounds += warheads.reference_compounds([l.key for l in ligases])
+    # SureChEMBL warhead-substructure discovery: surface patents that disclose a
+    # searched E3's recruiter warhead as a substructure but never name the ligase
+    # in a searchable field (title/abstract/claims), which keyword search cannot
+    # see. Added to the candidate set before merge so they flow through role
+    # annotation, the full-text scan and SureChEMBL enrichment like any patent.
+    if cfg.discover_warheads:
+        from . import surechembl_discovery
+        try:
+            disc = surechembl_discovery.discover(http, ligases, cfg, progress=progress)
+            records.extend(disc)
+            log.info("SureChEMBL warhead-substructure discovery added %d patent(s)", len(disc))
+        except Exception as e:                          # noqa: BLE001
+            log.warning("warhead-substructure discovery failed: %s", e)
     merged = merge(records)
     from . import role, surechembl
     role.annotate(merged, {l.key: l for l in ligases})
