@@ -413,6 +413,28 @@ def test_surechembl_ucid():
     assert patent_url("US10787443B2") == "https://www.surechembl.org/patent/US-10787443-B2"
 
 
+def test_warhead_substructure_newgen_cores():
+    """The VHL warhead set includes new-generation C2-heteroaryl 4-hydroxy-
+    pyrrolidine (1-HBD) cores: all valid SMILES, and a representative new-gen
+    engager is a substructure of at least one of them (so it is pulled), while a
+    classic VH032 ligand is still covered by the classic cores."""
+    from rdkit import Chem
+    from rdkit import RDLogger
+    RDLogger.DisableLog("rdApp.*")
+    from e3miner.warheads import WARHEAD_SUBSTRUCTURE
+    cores = [Chem.MolFromSmiles(s) for s in WARHEAD_SUBSTRUCTURE["VHL"]]
+    assert all(c is not None for c in cores)                 # every core parses
+    newgen = Chem.MolFromSmiles("CC(=O)N1CC(O)CC1c1cscn1")   # 1-HBD thiazolyl engager
+    vh032 = Chem.MolFromSmiles(
+        "CC(=O)N[C@H](C(=O)N1C[C@H](O)C[C@H]1C(=O)NCc1ccc(-c2scnc2C)cc1)C(C)(C)C")
+    assert any(newgen.HasSubstructMatch(c) for c in cores)   # new-gen is pulled
+    assert any(vh032.HasSubstructMatch(c) for c in cores)    # classic still pulled
+    # and the precise detector still agrees on the new-gen chemotype
+    from e3miner import chem
+    e3, tier, _ = chem.recruiter_detail("CC(=O)N1CC(O)CC1c1cscn1")
+    assert e3 == "VHL" and tier == "generalized"
+
+
 class _FakeSure:
     """Fake SureChEMBL REST layer for the discovery source: POST /search/structure
     returns chemical ids; GET /search/documents_for_structures returns the docs

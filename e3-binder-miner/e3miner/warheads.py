@@ -49,10 +49,25 @@ REF_CLASS = "recruiter warhead"
 # a given E3's recruiter warhead — including degraders measured against some other
 # target, which the normal target-keyed pull never sees. Keyed by catalogue key.
 WARHEAD_SUBSTRUCTURE = {
-    # VHL: the classic VH032 methyl-thiazole-benzyl cap, AND the broader
-    # hydroxyproline-2-carboxamide core so that VHL PROTACs with a different cap
-    # are still pulled (the narrow cap query alone misses many).
-    "VHL": ["OC1CC(C(=O)NCc2ccc(-c3scnc3C)cc2)NC1",
+    # VHL cores, most-specific/novel first so the discovery resolver captures them
+    # before the broad classic core fills its pool:
+    #
+    #  * NEW-GENERATION direct VHL engagers -- a C2-(hetero)aryl 4-hydroxy-
+    #    pyrrolidine (1 HBD: the ring hydroxyl only), NOT the classic C2-carbox-
+    #    amide hydroxyproline (2 HBD). The chemotype is really "2-aromatic-4-
+    #    hydroxy-N-acyl-pyrrolidine", which is a SMARTS, not one SMILES (see the
+    #    generalized tier in chem.py that DETECTS it); the search backends take
+    #    only SMILES substructures, so we enumerate the heteroaryls actually used
+    #    in this series (thiazole, isoxazole, thiophene, oxazole, pyridine). Each
+    #    matches just its isomer, so the set is deliberately low-noise.
+    #  * CLASSIC VH032 methyl-thiazole-benzyl cap, AND the broader hydroxyproline-
+    #    2-carboxamide core so VHL PROTACs with a different cap are still pulled.
+    "VHL": ["OC1CNC(c2cscn2)C1",            # new-gen: 2-thiazolyl-4-hydroxypyrrolidine
+            "OC1CNC(c2ccon2)C1",            # new-gen: 2-isoxazolyl
+            "OC1CNC(c2cccs2)C1",            # new-gen: 2-thienyl
+            "OC1CNC(c2ocnc2)C1",            # new-gen: 2-oxazolyl
+            "OC1CNC(c2ccncc2)C1",           # new-gen: 2-pyridyl
+            "OC1CC(C(=O)NCc2ccc(-c3scnc3C)cc2)NC1",
             "OC1CC(C(=O)N)NC1"],
     # cereblon IMiD cores: phthalimide-glutarimide (thalidomide/pomalidomide) and
     # isoindolinone-glutarimide (lenalidomide)
