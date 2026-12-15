@@ -12,7 +12,7 @@ to every source**.
 
 ```bash
 cd e3-binder-miner
-pip install -r requirements.txt          # just `requests` (+ beautifulsoup4 for PR Newswire)
+pip install -r requirements.txt          # requests (+ beautifulsoup4, rdkit: optional)
 python -m e3miner -l TRIM21 -l NEDD4 -l VHL
 open runs/<date>_TRIM21-NEDD4-VHL/report.html
 ```
@@ -74,6 +74,39 @@ over between runs, so repeat searches are quick.
 
 `sample_output/TRIM21_NEDD4_VHL/` holds a full run from 2026-12-15 (all 12 miners, `--max 500`): 7,053 raw hits became 5,009 unique sources, 1,205 of them scoring ≥6. Open `report.html` in a browser.
 
+## Compound-level triage (SMILES + properties)
+
+Alongside the document links, each run extracts the **individual binders** with a
+known structure and builds a second, property-filterable table. Sources:
+**ChEMBL** (measured Ki/Kd/IC50/EC50 with canonical SMILES) and **BindingDB**
+(measured affinities). Compounds are de-duplicated by InChIKey across sources,
+keeping the strongest measured affinity and merging the source links.
+
+For every compound you get its **SMILES**, strongest **affinity**, and computed
+properties: MW, cLogP, HBD, HBA, TPSA, rotatable bonds, aromatic rings, heavy
+atoms, Fsp3, QED and Lipinski Ro5 violations — plus coarse **triage flags**:
+
+| flag | meaning |
+|---|---|
+| `Lipinski Ro5` | passes all four of MW ≤ 500, cLogP ≤ 5, HBD ≤ 5, HBA ≤ 10 |
+| `Veber` | rotatable bonds ≤ 10 and TPSA ≤ 140 |
+| `fragment (Ro3)` | rule-of-3: MW ≤ 300, cLogP ≤ 3, HBD/HBA/RotB ≤ 3 |
+| `bRo5` | beyond rule of 5 (MW 500–1000) — typical degrader / glue space |
+| `large/PROTAC-like` | MW > 1000 |
+| `high QED` | QED ≥ 0.67 |
+
+The flags are developability buckets, not pass/fail: degrader warheads and
+molecular glues often sit beyond the rule of 5 by design.
+
+Properties are computed with **RDKit** when it is installed (uniform, from the
+structure); without it they fall back to ChEMBL's own precomputed values and
+some fields are left blank. RDKit is in `requirements.txt` (optional) and
+installs as a plain wheel. The results land in `compounds.csv` / `compounds.json`
+and in the **Compounds & properties** tab of `report.html`, where you can filter
+by ligase, triage flag, maximum affinity, MW and cLogP ranges, minimum QED, and
+a SMILES / InChIKey / ChEMBL-id substring, then sort by any column and export the
+filtered set. Skip this step with `--no-compounds`.
+
 ## Usage
 
 ```bash
@@ -94,6 +127,7 @@ python -m e3miner -l RNF213 --term mysterin --term RNF213 # any ligase not in th
 | `--broad` | off | full-text instead of title/abstract/claims |
 | `--extended-terms` | off | wider binder vocabulary |
 | `--min-score` | 0 | drop low-relevance hits from the outputs |
+| `--no-compounds` | off | skip SMILES / property extraction |
 | `--cache DIR` | `~/.cache/e3miner` | HTTP cache (7 days); re-runs are fast |
 
 Ligases and synonyms live in `e3miner/ligases.py`. Ambiguous names are

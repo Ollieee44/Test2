@@ -72,6 +72,48 @@ def test_report_writes_all_formats():
         assert "https://example.org" in (out / "links.md").read_text()
 
 
+def test_chem_properties_and_triage():
+    from e3miner import chem
+    # VH032-like VHL ligand: beyond rule of 5 by MW
+    p = chem.from_smiles("Cc1ncsc1-c1ccc(CNC(=O)[C@@H]2C[C@@H](O)CN2C(=O)"
+                         "C(NC(=O)c2ccccc2)C(C)(C)C)cc1")
+    if chem.HAVE_RDKIT:
+        assert 500 < p.mw < 560 and p.hbd == 3 and p.inchikey
+        assert "bRo5" in p.flags
+        frag = chem.from_smiles("Cc1cc(CC(=O)NC(C)C)on1")
+        assert "fragment (Ro3)" in frag.flags and "Lipinski Ro5" in frag.flags
+    # fallback path: source-supplied props, no RDKit needed
+    fb = chem.from_smiles("", {"mw": 300, "logp": 2, "hbd": 1, "hba": 3, "rotb": 2})
+    assert fb.mw == 300 and "fragment (Ro3)" in fb.flags
+
+
+def test_compound_dedup_keeps_strongest():
+    from e3miner.compounds import Compound, dedup
+    a = Compound("VHL", "CCO", "chembl", "u1", "d1", affinity_nM=500, inchikey="K1")
+    b = Compound("VHL", "CCO", "bindingdb", "u2", "", affinity_nM=50, inchikey="K1")
+    m = dedup([a, b])
+    assert len(m) == 1 and m[0].affinity_nM == 50
+    assert "chembl" in m[0].source and "bindingdb" in m[0].source
+    assert m[0].doc_url == "d1"   # merged from the weaker record
+
+
+def test_report_with_compounds():
+    from e3miner.compounds import Compound
+    lig = resolve(["VHL"])[0]
+    r = Record("VHL ligand", "https://example.org", "europepmc", ARTICLE, "VHL")
+    r.score = score(r, lig)
+    c = Compound("VHL", "CCO", "chembl", "https://chembl/1", "https://doi/1",
+                 affinity_type="IC50", affinity_nM=12.0,
+                 props={"mw": 450, "logp": 3.1, "qed": 0.6}, flags=["Lipinski Ro5"])
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d)
+        write_all(out, [r], [], {}, meta_for([lig], ["chembl"], Config(), 1), compounds=[c])
+        assert (out / "compounds.csv").stat().st_size > 0
+        cj = json.loads((out / "compounds.json").read_text())
+        assert cj[0]["mw"] == 450 and cj[0]["affinity_nM"] == 12.0
+        assert "Compounds &amp; properties" in (out / "report.html").read_text()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -10,22 +10,42 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .chem import PROP_KEYS
 from .models import Record
 
 CSV_FIELDS = ["ligase", "score", "kind", "date", "title", "url", "doi", "pmid",
               "patent_number", "venue", "authors", "found_by", "extra_links", "snippet"]
+CMPD_FIELDS = (["ligase", "smiles", "inchikey", "affinity_type", "affinity_nM", "pchembl",
+                "max_phase"] + PROP_KEYS + ["flags", "source", "chembl_id", "name",
+                "source_url", "doc_url"])
 
 
-def write_all(out: Path, records: list[Record], coverage, links, meta, min_score=0.0):
+def write_all(out: Path, records: list[Record], coverage, links, meta, min_score=0.0,
+              compounds=None):
     out.mkdir(parents=True, exist_ok=True)
+    compounds = compounds or []
     recs = [r for r in records if r.score >= min_score]
     _csv(out / "results.csv", recs)
     (out / "results.json").write_text(json.dumps(
         {"meta": meta, "coverage": coverage, "browse_links": links,
          "results": [r.to_dict() for r in recs]}, indent=1, ensure_ascii=False), encoding="utf-8")
     _md(out / "links.md", recs, coverage, links, meta)
-    _html(out / "report.html", recs, coverage, links, meta)
+    if compounds:
+        _compounds_csv(out / "compounds.csv", compounds)
+        (out / "compounds.json").write_text(json.dumps(
+            [c.to_dict() for c in compounds], indent=1, ensure_ascii=False), encoding="utf-8")
+    _html(out / "report.html", recs, coverage, links, meta, compounds)
     return recs
+
+
+def _compounds_csv(path, compounds):
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=CMPD_FIELDS)
+        w.writeheader()
+        for c in compounds:
+            d = c.to_dict()
+            d["flags"] = "; ".join(d.get("flags") or [])
+            w.writerow({k: d.get(k, "") for k in CMPD_FIELDS})
 
 
 def _csv(path, recs):
@@ -72,17 +92,27 @@ def _mdesc(s):
     return (s or "").replace("[", "(").replace("]", ")").replace("\n", " ")
 
 
-def _html(path, recs, coverage, links, meta):
+def _html(path, recs, coverage, links, meta, compounds=None):
     data = [{"l": r.ligase, "s": r.score, "k": r.kind, "d": (r.date or "")[:10],
              "t": r.title, "u": r.url, "doi": r.doi, "pmid": r.pmid, "pn": r.patent_number,
              "v": r.venue, "a": r.authors, "f": r.found_by, "x": r.extra_links,
              "n": r.snippet[:600]} for r in recs]
+    cmpd = []
+    for c in (compounds or []):
+        d = c.to_dict()
+        cmpd.append({"l": c.ligase, "sm": c.smiles, "ik": c.inchikey,
+                     "at": c.affinity_type, "aff": c.affinity_nM, "pc": c.pchembl,
+                     "ph": c.max_phase, "fl": c.flags, "src": c.source,
+                     "u": c.source_url, "doc": c.doc_url, "id": c.chembl_id,
+                     **{k: d.get(k) for k in PROP_KEYS}})
     cov = defaultdict(dict)
     for c in coverage:
         cov[c["ligase"]][c["source"]] = c["hits"] if not c["error"] else -1
-    page = TEMPLATE.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")) \
-        .replace("__COV__", json.dumps(cov)).replace("__LINKS__", json.dumps(links)) \
-        .replace("__META__", json.dumps(meta)) \
+    def J(x):
+        return json.dumps(x, ensure_ascii=False).replace("</", "<\\/")
+    page = TEMPLATE.replace("__DATA__", J(data)).replace("__CMPD__", J(cmpd)) \
+        .replace("__PROPKEYS__", J(PROP_KEYS)) \
+        .replace("__COV__", J(cov)).replace("__LINKS__", J(links)).replace("__META__", J(meta)) \
         .replace("__TITLE__", html.escape("E3 ligase binder sources: " + ", ".join(meta["ligases"][:8])
                                           + (" …" if len(meta["ligases"]) > 8 else "")))
     path.write_text(page, encoding="utf-8")
@@ -121,11 +151,22 @@ td.t a{color:var(--acc);text-decoration:none;font-weight:500}td.t a:hover{text-d
 details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 .cov td,.cov th{padding:3px 8px;font-size:12px}.cov .bad{color:#b3261e}
 .links a{margin-right:12px;color:var(--acc)}
+.tabs{display:flex;gap:4px;margin:10px 0 0}.tab{padding:6px 14px;border:1px solid var(--line);border-bottom:none;border-radius:8px 8px 0 0;cursor:pointer;background:var(--chip);color:var(--mut);font-weight:600}
+.tab.on{background:var(--bg);color:var(--fg)}
+.hide{display:none}
+.rng{display:inline-flex;align-items:center;gap:3px}.rng input{width:58px}
+.sm{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;word-break:break-all;color:var(--fg)}
+.fl{display:inline-block;background:var(--chip);border-radius:9px;padding:0 7px;font-size:11px;margin:1px 2px 0 0}
+.fl.bro5{background:#e9d8b0;color:#5c4813}.fl.frag{background:#bfe0c6;color:#124a24}.fl.ro5{background:#cfe0f0;color:#123a5c}
+@media (prefers-color-scheme:dark){.fl.bro5{background:#4a3a14;color:#f0dca8}.fl.frag{background:#1b3a24;color:#bfe8c8}.fl.ro5{background:#1b344c;color:#bcd8f0}}
 </style></head><body>
 <header><h1>E3 ligase binder sources</h1>
 <div class="mut" id="sub"></div>
 <details><summary>Search coverage per source and browse links</summary><div id="cov"></div></details>
+<div class="tabs"><div class="tab on" id="tab-s">Documents</div><div class="tab" id="tab-c">Compounds &amp; properties</div></div>
 </header>
+
+<div id="view-s">
 <div class="bar">
 <select id="fl"><option value="">All ligases</option></select>
 <select id="fk"><option value="">All source types</option></select>
@@ -138,8 +179,26 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 <main><table><thead><tr>
 <th data-k="s">Score</th><th data-k="l">Ligase</th><th data-k="k">Type</th><th data-k="d">Date</th><th data-k="t">Source (link)</th><th data-k="v">Venue / assignee</th>
 </tr></thead><tbody id="tb"></tbody></table></main>
+</div>
+
+<div id="view-c" class="hide">
+<div class="bar">
+<select id="cl"><option value="">All ligases</option></select>
+<select id="cfg"><option value="">All triage flags</option></select>
+<label class="rng mut" title="affinity (Ki/Kd/IC50/EC50)">Aff ≤ <input id="caf" type="number" step="1" placeholder="nM"> nM</label>
+<span class="rng mut" title="molecular weight">MW <input id="cmw0" type="number" placeholder="min">–<input id="cmw1" type="number" placeholder="max"></span>
+<span class="rng mut" title="calculated logP">cLogP <input id="clp0" type="number" step="0.5" placeholder="min">–<input id="clp1" type="number" step="0.5" placeholder="max"></span>
+<label class="rng mut">QED ≥ <input id="cqed" type="number" step="0.05" placeholder="0–1"></label>
+<input id="cq" type="search" placeholder="SMILES / InChIKey / ChEMBL id contains">
+<span class="mut" id="ccnt"></span>
+<a id="cdl" href="#" class="mut">Download filtered CSV</a>
+</div>
+<main><table><thead><tr id="chead"></tr></thead><tbody id="ctb"></tbody></table></main>
+<p class="mut" style="padding:0 24px">Affinity is the strongest measured value per compound. Properties are computed with RDKit when available (otherwise taken from ChEMBL). Flags are coarse developability buckets, not pass/fail: degrader warheads and glues often sit <span class="fl bro5">bRo5</span> by design.</p>
+</div>
+
 <script>
-const D=__DATA__,COV=__COV__,LINKS=__LINKS__,META=__META__;
+const D=__DATA__,CMPD=__CMPD__,PROPKEYS=__PROPKEYS__,COV=__COV__,LINKS=__LINKS__,META=__META__;
 const $=s=>document.querySelector(s),esc=s=>(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let sortK="s",sortD=-1;
 $("#sub").textContent=`${D.length} unique sources · ${META.ligases.length} ligases · miners: ${META.sources.join(", ")} · generated ${META.generated}`+(META.since?` · since ${META.since}`:"");
@@ -164,5 +223,46 @@ $("#dl").onclick=e=>{e.preventDefault();const R=rows(),c=["ligase","score","type
  const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;const csv=[c.join(",")].concat(R.map(r=>[r.l,r.s,r.k,r.d,r.t,r.u,r.pn||r.doi||r.pmid,r.v].map(q).join(","))).join("\n");
  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download="e3_binder_sources.csv";a.click()};
 render();
+
+// ---- Compounds tab ----
+const PLAB={mw:"MW",logp:"cLogP",hbd:"HBD",hba:"HBA",tpsa:"TPSA",rotb:"RotB",aromatic_rings:"ArR",heavy_atoms:"HAC",fsp3:"Fsp3",qed:"QED",ro5_violations:"Ro5v"};
+function flClass(f){f=f.toLowerCase();return f.includes("fragment")?"frag":f.includes("bro5")||f.includes("protac")||f.includes("large")?"bro5":f.includes("ro5")||f.includes("veber")||f.includes("qed")?"ro5":""}
+if(!CMPD.length){$("#tab-c").classList.add("hide")}
+else{
+ for(const v of [...new Set(CMPD.map(c=>c.l))].sort())$("#cl").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
+ for(const v of [...new Set(CMPD.flatMap(c=>c.fl||[]))].sort())$("#cfg").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
+ const CH=["l","aff","ph",...PROPKEYS];const CHL={l:"Ligase",aff:"Affinity",ph:"Phase"};
+ $("#chead").innerHTML=`<th data-c="aff">Affinity</th><th data-c="l">Ligase</th><th>SMILES</th>`+PROPKEYS.map(k=>`<th data-c="${k}">${PLAB[k]}</th>`).join("")+`<th>Flags</th><th>Links</th>`;
+ let csK="aff",csD=1;
+ const cnum=(x)=>x===null||x===undefined||x===""?null:+x;
+ function crows(){const l=$("#cl").value,fg=$("#cfg").value,af=cnum($("#caf").value),
+  mw0=cnum($("#cmw0").value),mw1=cnum($("#cmw1").value),lp0=cnum($("#clp0").value),lp1=cnum($("#clp1").value),
+  qed=cnum($("#cqed").value),q=$("#cq").value.toLowerCase();
+  return CMPD.filter(c=>(!l||c.l===l)&&(!fg||(c.fl||[]).includes(fg))
+   &&(af===null||(c.aff!==null&&c.aff<=af))
+   &&(mw0===null||(c.mw!==null&&c.mw>=mw0))&&(mw1===null||(c.mw!==null&&c.mw<=mw1))
+   &&(lp0===null||(c.logp!==null&&c.logp>=lp0))&&(lp1===null||(c.logp!==null&&c.logp<=lp1))
+   &&(qed===null||(c.qed!==null&&c.qed>=qed))
+   &&(!q||((c.sm||"")+" "+(c.ik||"")+" "+(c.id||"")).toLowerCase().includes(q)))
+  .sort((a,b)=>{let x=a[csK],y=b[csK];if(x===null||x===undefined)return 1;if(y===null||y===undefined)return -1;return (x>y?1:x<y?-1:0)*csD})}
+ function crender(){const R=crows();$("#ccnt").textContent=`${R.length} compounds`;
+  $("#ctb").innerHTML=R.slice(0,2000).map(c=>{
+   const aff=c.aff!==null?`${c.at||""} ${c.aff>=1e4?(c.aff/1000).toFixed(0)+" µM":c.aff.toFixed(c.aff<10?2:0)+" nM"}`:(c.pc?"pChEMBL "+c.pc:"—");
+   const links=[c.u?`<a href="${esc(c.u)}" target="_blank" rel="noopener">${esc(c.src)}</a>`:"",c.doc?`<a href="${esc(c.doc)}" target="_blank" rel="noopener">doc</a>`:""].filter(Boolean).join(" ");
+   const fl=(c.fl||[]).map(f=>`<span class="fl ${flClass(f)}">${esc(f)}</span>`).join("");
+   const props=PROPKEYS.map(k=>`<td class="num">${c[k]??""}</td>`).join("");
+   return `<tr><td class="num" style="white-space:nowrap">${esc(aff)}${c.ph&&c.ph!=="0"?` <span class="chip">Ph ${esc(c.ph)}</span>`:""}</td><td><span class="chip">${esc(c.l)}</span></td>
+   <td class="sm" title="${esc(c.sm)}">${esc((c.sm||"").slice(0,48))}${(c.sm||"").length>48?"…":""}</td>${props}<td>${fl}</td><td class="xl">${links}</td></tr>`}).join("")
+   +(R.length>2000?`<tr><td colspan="99" class="mut">First 2000 shown — narrow filters or use compounds.csv.</td></tr>`:"")}
+ document.querySelectorAll("#chead th[data-c]").forEach(th=>th.onclick=()=>{const k=th.dataset.c;csD=k===csK?-csD:(k==="l"?1:(k==="aff"||k==="qed"?1:1));csK=k;if(k==="aff"&&csD!==-1)csD=1;crender()});
+ ["#cl","#cfg","#caf","#cmw0","#cmw1","#clp0","#clp1","#cqed","#cq"].forEach(s=>$(s).addEventListener("input",crender));
+ $("#cdl").onclick=e=>{e.preventDefault();const R=crows();const cols=["ligase","affinity_type","affinity_nM","pchembl","max_phase",...PROPKEYS,"flags","source","smiles","inchikey","chembl_id","source_url","doc_url"];
+  const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
+  const csv=[cols.join(",")].concat(R.map(c=>[c.l,c.at,c.aff,c.pc,c.ph,...PROPKEYS.map(k=>c[k]),(c.fl||[]).join("; "),c.src,c.sm,c.ik,c.id,c.u,c.doc].map(q).join(","))).join("\n");
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download="e3_binder_compounds.csv";a.click()};
+ crender();
+}
+function tab(s){$("#view-s").classList.toggle("hide",!s);$("#view-c").classList.toggle("hide",s);$("#tab-s").classList.toggle("on",s);$("#tab-c").classList.toggle("on",!s)}
+$("#tab-s").onclick=()=>tab(true);$("#tab-c").onclick=()=>tab(false);
 </script></body></html>
 """

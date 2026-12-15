@@ -47,25 +47,46 @@ def browse_links(lig: Ligase, cfg: Config) -> dict[str, str]:
     }
 
 
+def _compounds(http, lig, cfg, source_names, progress, i, n):
+    from . import compounds
+    srcs = [s for s in ("chembl", "bindingdb") if s in source_names]
+    cs, errs = compounds.collect(http, lig, srcs, cfg.max_results * 8)
+    if progress:
+        progress(i, n, "compounds", lig.key, len(cs), "; ".join(errs))
+    return cs, errs
+
+
 def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
-        cache_dir=None, workers: int = 8, progress=None):
+        cache_dir=None, workers: int = 8, progress=None, with_compounds=True):
     http = Http(cache_dir=cache_dir)
     mods = [ALL[s] for s in source_names]
-    jobs, records, coverage = [], [], []
+    want_cmpd = with_compounds and any(s in source_names for s in ("chembl", "bindingdb"))
+    jobs, records, coverage, compounds, cmpd_errs = [], [], [], [], []
     with ThreadPoolExecutor(max_workers=workers) as ex:
+        n_jobs = len(ligases) * len(mods) + (len(ligases) if want_cmpd else 0)
         for lig in ligases:
             for m in mods:
                 jobs.append(ex.submit(_one, http, m, lig, cfg))
+        cjobs = [ex.submit(_compounds, http, lig, cfg, source_names, None, 0, 0)
+                 for lig in ligases] if want_cmpd else []
         for i, f in enumerate(as_completed(jobs), 1):
             src, lk, recs, err, secs = f.result()
             records.extend(recs)
             coverage.append({"source": src, "ligase": lk, "hits": len(recs),
                              "error": err, "seconds": secs})
             if progress:
-                progress(i, len(jobs), src, lk, len(recs), err)
+                progress(i, n_jobs, src, lk, len(recs), err)
+        for j, f in enumerate(as_completed(cjobs), len(jobs) + 1):
+            cs, errs = f.result()
+            compounds.extend(cs)
+            cmpd_errs += errs
+            if progress:
+                progress(j, n_jobs, "compounds", cs[0].ligase if cs else "?", len(cs),
+                         "; ".join(errs))
     merged = merge(records)
     links = {l.key: browse_links(l, cfg) for l in ligases}
-    return merged, coverage, links, len(records)
+    return {"records": merged, "coverage": coverage, "links": links,
+            "raw": len(records), "compounds": compounds, "compound_errors": cmpd_errs}
 
 
 __all__ = ["run", "Record", "Config"]

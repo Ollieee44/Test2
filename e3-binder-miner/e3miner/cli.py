@@ -39,6 +39,8 @@ def parse(argv):
                    help="use the extended binder vocabulary (covalent, fragment, DEL, peptide ...)")
     p.add_argument("--min-score", type=float, default=0.0,
                    help="drop results below this relevance score (0-10) from the outputs")
+    p.add_argument("--no-compounds", action="store_true",
+                   help="skip compound-level SMILES / property extraction (ChEMBL + BindingDB)")
     p.add_argument("-o", "--out", help="output directory (default runs/<date>_<ligases>)")
     p.add_argument("--cache", default=str(Path.home() / ".cache" / "e3miner"),
                    help="HTTP cache directory ('' to disable)")
@@ -91,15 +93,25 @@ def main(argv=None):
         status = f"ERROR {err[:80]}" if err else f"{hits} hits"
         print(f"[{i:>3}/{n}] {src:16s} {lk:9s} {status}", file=sys.stderr, flush=True)
 
-    recs, coverage, links, n_raw = run(ligs, srcs, cfg, cache_dir=a.cache or None,
-                                       workers=a.workers, progress=prog)
-    kept = write_all(out, recs, coverage, links, meta_for(ligs, srcs, cfg, n_raw), a.min_score)
+    res = run(ligs, srcs, cfg, cache_dir=a.cache or None, workers=a.workers,
+              progress=prog, with_compounds=not a.no_compounds)
+    recs, coverage, links, n_raw = res["records"], res["coverage"], res["links"], res["raw"]
+    compounds = res["compounds"]
+    meta = meta_for(ligs, srcs, cfg, n_raw)
+    meta["n_compounds"] = len(compounds)
+    kept = write_all(out, recs, coverage, links, meta, a.min_score, compounds=compounds)
 
     print(f"\n{n_raw} raw hits -> {len(recs)} unique sources ({len(kept)} written)")
     for (lk, kind), n in sorted(summary(kept).items()):
         print(f"  {lk:9s} {kind:30s} {n}")
-    print(f"\nOutputs in {out}/: report.html  links.md  results.csv  results.json")
-    fails = [c for c in coverage if c["error"]]
+    if compounds:
+        from .chem import HAVE_RDKIT
+        print(f"\n{len(compounds)} unique compounds with SMILES"
+              + ("" if HAVE_RDKIT else " (install rdkit for full property triage)"))
+    files = "report.html  links.md  results.csv  results.json" + \
+            ("  compounds.csv  compounds.json" if compounds else "")
+    print(f"\nOutputs in {out}/: {files}")
+    fails = [c for c in coverage if c["error"]] + res["compound_errors"]
     if fails:
-        print(f"{len(fails)} searches failed (see links.md / report.html coverage table)")
+        print(f"{len(fails)} searches failed (see report.html coverage table)")
     return 0
