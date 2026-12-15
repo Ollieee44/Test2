@@ -440,12 +440,14 @@ class _FakeSure:
     returns chemical ids; GET /search/documents_for_structures returns the docs
     mapped to the single chemical id requested."""
 
-    def __init__(self, ids=None, docs_by_id=None, by_smiles=None):
+    def __init__(self, ids=None, docs_by_id=None, by_smiles=None, chem_by_id=None):
         self.ids = list(ids or [])
         self.docs_by_id = docs_by_id or {}
         self.by_smiles = by_smiles            # {smiles: (ids, total)} overrides ids/total
+        self.chem_by_id = chem_by_id or {}    # {str(id): chemical record} for /chemical/id
         self.structure_queries = []
         self.resolved = []
+        self.chem_lookups = []                # batches passed to /chemical/id
 
     def json(self, url, params=None, method="GET", json_body=None, **k):
         if url.endswith("/search/structure"):
@@ -462,6 +464,13 @@ class _FakeSure:
             self.resolved.append(cid)
             docs = self.docs_by_id.get(cid, [])
             return {"numFound": len(docs), "docs": docs}
+        if url.endswith("/chemical/id"):
+            ids = []
+            for key, val in (params or []):
+                if key == "ids":
+                    ids = [x for x in val.split(",") if x]
+            self.chem_lookups.append(ids)
+            return [self.chem_by_id[i] for i in ids if i in self.chem_by_id]
         return {}
 
 
@@ -565,6 +574,42 @@ def test_warhead_discovery_provisional():
     from e3miner import role
     role.annotate([r], {"RNF213": lig})
     assert r.role == "handle" and "provisional auto-murcko" in r.role_reason
+
+
+def test_compound_bridge_from_discovery():
+    """The discovered patent's warhead-bearing extracted structures are resolved
+    to SMILES and emitted as compounds for the compound tab, flagged as having no
+    measured affinity and carrying the recruiter warhead + the patent link."""
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["VHL"])[0]
+    # one patent, matched by two extracted structures (a full degrader + a fragment)
+    chem_by_id = {
+        "42506729": {"chemical_id": "42506729",
+                     "smiles": "OC1CC(C(=O)NCc2ccc(-c3scnc3C)cc2)NC1",
+                     "name": "example 12", "mol_weight": 300.0, "hbd": 2,
+                     "inchi_key": "AAAAAAAAAAAAAA-AAAAAAAAAA-A"},
+        "101": {"chemical_id": "101", "smiles": "OC1CC(C(=O)N)NC1",
+                "name": "VHL fragment", "mol_weight": 130.0, "hbd": 3,
+                "inchi_key": "BBBBBBBBBBBBBB-BBBBBBBBBB-B"},
+    }
+    http = _FakeSure(ids=[101, 42506729],
+                     docs_by_id={42506729: [_STAT6_DOC], 101: [_STAT6_DOC]},
+                     chem_by_id=chem_by_id)
+    recs = disc.discover(http, [lig], Config(discover_warheads=5))
+    # the discovery record remembers which extracted structures matched it
+    assert recs and recs[0].extra.get("surechembl_chemical_ids")
+    cs = disc.compounds_from_discovery(http, recs)
+    assert http.chem_lookups                               # resolved via /chemical/id
+    assert cs and all(c.source == "surechembl" for c in cs)
+    assert {c.smiles for c in cs} == {v["smiles"] for v in chem_by_id.values()}
+    c = cs[0]
+    assert c.ligase == "VHL" and c.recruiter == "VHL"
+    assert c.affinity_nM is None and c.pchembl is None     # no measured data
+    assert "no measured data" in c.flags and "SureChEMBL-extracted" in c.flags
+    assert "surechembl.org/patent/WO-2026215237-A1" in c.doc_url
+    assert "surechembl.org/chemical/" in c.source_url
+    # off-switch: a run with no discovery records yields no bridged compounds
+    assert disc.compounds_from_discovery(http, []) == []
 
 
 class _FakePdbHttp:

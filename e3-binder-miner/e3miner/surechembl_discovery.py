@@ -60,6 +60,13 @@ _LOOKUP_BUDGET = 60      # max compound->documents lookups per warhead core
 # derived from a heterogeneous binder cluster -- so it is dropped before it floods
 # discovery with coincidental matches. Curated cores are trusted and NOT gated.
 _PROVISIONAL_MAX_TOTAL = 3000
+# How many matched chemical ids to remember per discovered patent (newest first),
+# so the compound-tab bridge can resolve the patent's warhead-bearing structures.
+_CIDS_PER_PATENT = 8
+# Compound-tab bridge (compounds_from_discovery): cap the total extracted
+# structures resolved to SMILES, and how many chemical ids to resolve per GET.
+_BRIDGE_MAX_TOTAL = 150
+_CHEM_BATCH = 50
 
 
 def _cores_for(e3_upper: str) -> list[str]:
@@ -161,6 +168,7 @@ def discover(http, ligases, cfg, provisional=None, progress=None, base_i=0,
         docs: dict[str, dict] = {}
         doc_tier: dict[str, str] = {}
         doc_prov: dict[str, str] = {}
+        doc_cids: dict[str, list[int]] = {}    # ucid -> matched chemical ids, newest first
         # Round-robin across cores so a distinctive core gets a fair share of the
         # pool instead of the broadest core filling it first.
         progress_made = True
@@ -183,10 +191,18 @@ def discover(http, ligases, cfg, provisional=None, progress=None, base_i=0,
                     found = []
                 for d in found:
                     u = d.get("ucid") or ""
-                    if u and u not in docs:
+                    if not u:
+                        continue
+                    if u not in docs:
                         docs[u] = d
                         doc_tier[u] = tier
                         doc_prov[u] = prov
+                    # remember which extracted structures matched this patent (ids
+                    # arrive newest-first, so the full example compounds come before
+                    # the bare warhead fragment) for the compound-tab bridge
+                    bucket = doc_cids.setdefault(u, [])
+                    if len(bucket) < _CIDS_PER_PATENT and cid not in bucket:
+                        bucket.append(cid)
                 i += 1
                 if progress:
                     progress(i, n_jobs, "warhead-discovery", lig.key, len(docs), "")
@@ -220,6 +236,9 @@ def discover(http, ligases, cfg, provisional=None, progress=None, base_i=0,
                      "warhead_core_tier": tier}
             if prov:
                 extra["warhead_core_provenance"] = prov
+            cids = doc_cids.get(u, [])
+            if cids:
+                extra["surechembl_chemical_ids"] = cids[:_CIDS_PER_PATENT]
             out.append(Record(
                 title=title, source="surechembl_structure", kind=PATENT,
                 ligase=lig.key,
@@ -239,3 +258,90 @@ def discover(http, ligases, cfg, provisional=None, progress=None, base_i=0,
             ))
             kept += 1
     return out
+
+
+def _resolve_chemicals(http, cids) -> dict[str, dict]:
+    """Resolve SureChEMBL chemical ids to their extracted-structure records
+    (SMILES + precomputed properties). Unlike documents_for_structures, the
+    chemical endpoint honours several comma-separated ids per request."""
+    out: dict[str, dict] = {}
+    uniq = list(dict.fromkeys(str(int(c)) for c in cids))
+    for b in range(0, len(uniq), _CHEM_BATCH):
+        chunk = uniq[b:b + _CHEM_BATCH]
+        try:
+            data = http.json(API + "/chemical/id",
+                             params=[("ids", ",".join(chunk))])
+        except Exception as e:                          # noqa: BLE001
+            log.debug("chemical/id resolve failed: %s", e)
+            continue
+        for row in (data or []):
+            cid = str(row.get("chemical_id") or row.get("id") or "")
+            if cid and row.get("smiles"):
+                out[cid] = row
+    return out
+
+
+def compounds_from_discovery(http, records, max_total: int = _BRIDGE_MAX_TOTAL):
+    """Bridge discovery into the compound tab.
+
+    ``discover`` emits patent *records* (Tab 1) and, for each, remembers the
+    SureChEMBL-extracted structures that matched a warhead core within it
+    (``extra['surechembl_chemical_ids']``). Here those ids are resolved to SMILES
+    and emitted as ``Compound`` objects so the actual warhead-bearing structures
+    from a patent that keyword search missed -- e.g. the STAT6 degrader examples
+    -- populate the compound view, not just the document view.
+
+    These compounds have NO measured affinity: they are machine-extracted patent
+    structures, not bioactivity records, so each is flagged ``no measured data`` /
+    ``SureChEMBL-extracted`` and carries the recruiter warhead plus a link back to
+    the patent it came from. Properties are computed from the SMILES (RDKit), with
+    SureChEMBL's own values as fallback."""
+    from .compounds import _finish, dedup          # local import: avoid a cycle
+
+    want: list[tuple[str, object]] = []
+    seen_cid: set[str] = set()
+    for r in records:
+        if getattr(r, "source", "") != "surechembl_structure":
+            continue
+        for cid in (getattr(r, "extra", None) or {}).get("surechembl_chemical_ids") or []:
+            key = str(cid)
+            if key in seen_cid:
+                continue
+            seen_cid.add(key)
+            want.append((key, r))
+            if len(want) >= max_total:
+                break
+        if len(want) >= max_total:
+            break
+    if not want:
+        return []
+
+    resolved = _resolve_chemicals(http, [c for c, _ in want])
+    out = []
+    for cid, r in want:
+        row = resolved.get(cid)
+        if not row or not row.get("smiles"):
+            continue
+        ex = getattr(r, "extra", None) or {}
+        e3 = ex.get("warhead_substructure_e3") or r.ligase.upper()
+        tier = ex.get("warhead_core_tier", "curated")
+        fb = {"mw": row.get("mol_weight"), "logp": row.get("log_p"),
+              "hbd": row.get("hbd"), "hba": row.get("hba"), "tpsa": row.get("psa"),
+              "rotb": row.get("rtb"), "aromatic_rings": row.get("aromatic_rings"),
+              "heavy_atoms": row.get("heavy_atoms"), "qed": row.get("qed_weighted"),
+              "ro5_violations": row.get("num_ro5_violations"),
+              "inchikey": row.get("inchi_key")}
+        c = _finish(
+            r.ligase, row["smiles"], "surechembl",
+            f"https://www.surechembl.org/chemical/{cid}",
+            r.url, (row.get("name") or "")[:120], "", "",
+            None, None, "", fb,
+            assay_code="", assay_desc=(f"SureChEMBL-extracted structure from patent "
+                                       f"{r.patent_number or ''} (no measured activity)").strip())
+        if not c.recruiter:
+            c.recruiter = e3
+        core = (f"carries provisional {e3} warhead core (review)"
+                if tier == "provisional" else f"carries {e3} warhead")
+        c.flags = list(c.flags) + ["no measured data", "SureChEMBL-extracted", core]
+        out.append(c)
+    return dedup(out)

@@ -22,6 +22,7 @@ class Config:
     scan_patents: int = 0             # full-text warhead-scan the top-N patent hits (0 = off)
     discover_warheads: int = 0        # SureChEMBL substructure discovery: surface N warhead-bearing patents per E3 (0 = off)
     seed_warheads: bool = True        # also derive provisional warhead cores from this run's confirmed binders (for novel E3s)
+    bridge_compounds: bool = True     # with --discover-warheads, resolve discovered patents' extracted structures to SMILES into the compound tab
 
 
 def q(term: str) -> str:

@@ -57,6 +57,12 @@ def parse(argv):
                         "from this run's own confirmed binders (Bemis-Murcko scaffolds / PDB "
                         "co-crystals). Seeding is on by default and is how discovery works for "
                         "novel E3s that have no curated warhead yet.")
+    p.add_argument("--no-bridge-compounds", action="store_true",
+                   help="with --discover-warheads, do NOT resolve the discovered patents' "
+                        "SureChEMBL-extracted structures to SMILES and add them to the compound "
+                        "tab. Bridging is on by default: it surfaces the warhead-bearing "
+                        "structures from patents keyword search missed (e.g. STAT6 degrader "
+                        "examples) as compounds, flagged as having no measured affinity.")
     p.add_argument("--role", choices=["any", "target", "not-handle"], default="any",
                    help="filter by the ligase's role: 'target' keeps only hits where the "
                         "ligase is the binder's target; 'not-handle' also drops handle/"
@@ -158,7 +164,8 @@ def main(argv=None):
     cfg = Config(since=a.since, max_results=a.max, broad=a.broad,
                  context_terms=tuple(BINDER_TERMS_EXTENDED if a.extended_terms else BINDER_TERMS_CORE),
                  scan_patents=a.scan_patents, discover_warheads=a.discover_warheads,
-                 seed_warheads=not a.no_seed_warheads)
+                 seed_warheads=not a.no_seed_warheads,
+                 bridge_compounds=not a.no_bridge_compounds)
     out = Path(a.out or f"runs/{date.today().isoformat()}_" + "-".join(l.key for l in ligs)[:60]
                .replace("/", "_"))
 

@@ -184,6 +184,24 @@ def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
                                                  provisional=provisional, progress=progress)
             records.extend(disc)
             log.info("SureChEMBL warhead-substructure discovery added %d patent(s)", len(disc))
+            # Bridge: resolve each discovered patent's warhead-bearing extracted
+            # structures to SMILES and add them to the compound tab, so a patent
+            # keyword search missed contributes compounds, not just a document.
+            if with_compounds and getattr(cfg, "bridge_compounds", True) and disc:
+                try:
+                    bridged = surechembl_discovery.compounds_from_discovery(http, disc)
+                    have = {(c.ligase, c.inchikey) for c in compounds if c.inchikey}
+                    added = 0
+                    for c in bridged:
+                        key = (c.ligase, c.inchikey)
+                        if c.inchikey and key in have:
+                            continue   # already present from ChEMBL / BindingDB / PDB
+                        have.add(key)
+                        compounds.append(c)
+                        added += 1
+                    log.info("compound-tab bridge added %d extracted structure(s)", added)
+                except Exception as e:                  # noqa: BLE001
+                    cmpd_errs.append(f"surechembl-bridge: {type(e).__name__}: {e}"[:200])
         except Exception as e:                          # noqa: BLE001
             log.warning("warhead-substructure discovery failed: %s", e)
     merged = merge(records)
