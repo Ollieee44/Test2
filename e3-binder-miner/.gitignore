@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 runs/
 sample_output/*/results.json
+sample_output/*/results.csv
+sample_output/*/compounds.json
