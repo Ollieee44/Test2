@@ -123,6 +123,10 @@ def classify(rec: Record, lig: Ligase) -> tuple[str, str]:
     # handle for manual verification (the full-text scan may refine the reason).
     disc_e3 = rec.extra.get("warhead_substructure_e3")
     if disc_e3 and disc_e3.upper() == lig.key.upper():
+        if rec.extra.get("warhead_core_tier") == "provisional":
+            prov = rec.extra.get("warhead_core_provenance") or "auto-derived"
+            return HANDLE, (f"carries {disc_e3.upper()} recruiter warhead "
+                            f"(SureChEMBL provisional {prov} core — review)")
         return HANDLE, (f"carries {disc_e3.upper()} recruiter warhead "
                         "(SureChEMBL substructure match — review)")
 

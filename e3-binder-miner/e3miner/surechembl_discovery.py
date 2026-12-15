@@ -92,14 +92,30 @@ def _pn_from_ucid(ucid: str) -> str:
     return (ucid or "").replace("-", "")
 
 
-def discover(http, ligases, cfg, progress=None, base_i=0, n_jobs=0) -> list[Record]:
+def _entries_for(lig_key_upper: str, provisional):
+    """Ordered (smiles, tier, provenance) search entries for an E3: curated cores
+    first (trusted), then auto-derived provisional cores."""
+    entries = [(smi, "curated", "") for smi in _cores_for(lig_key_upper)]
+    for core in (provisional or {}).get(lig_key_upper, []):
+        smi = core.get("smiles") if isinstance(core, dict) else core
+        if smi:
+            prov = core.get("provenance", "auto-derived") if isinstance(core, dict) else "auto-derived"
+            entries.append((smi, "provisional", prov))
+    return entries
+
+
+def discover(http, ligases, cfg, provisional=None, progress=None, base_i=0,
+             n_jobs=0) -> list[Record]:
     """Candidate PATENT records for patents that disclose a searched E3's
     recruiter warhead as a substructure, newest first.
 
     Driven by ``cfg.discover_warheads`` (0 = off): the number of patents to
-    surface per E3. Each record is tagged ``extra['warhead_substructure_e3']``
-    and ``extra['warhead_e3']`` so the report flags it and the full-text scan
-    picks it up regardless of keyword score."""
+    surface per E3. ``provisional`` is an optional ``{E3_UPPER: [core dicts]}``
+    mapping of auto-derived cores (see ``warhead_seed.derive_cores``) searched in
+    addition to the curated set -- the route for novel E3s that have no curated
+    warhead yet. Each record is tagged ``extra['warhead_substructure_e3']``,
+    ``extra['warhead_e3']`` and ``extra['warhead_core_tier']`` so the report flags
+    it and the full-text scan picks it up regardless of keyword score."""
     limit = int(getattr(cfg, "discover_warheads", 0) or 0)
     if limit <= 0:
         return []
@@ -112,12 +128,15 @@ def discover(http, ligases, cfg, progress=None, base_i=0, n_jobs=0) -> list[Reco
     pool_target = max(limit * 6, 30)
 
     for lig in ligases:
-        cores = _cores_for(lig.key.upper())
-        if not cores:
+        e3u = lig.key.upper()
+        entries = _entries_for(e3u, provisional)
+        if not entries:
             continue
 
         docs: dict[str, dict] = {}
-        for smi in cores:
+        doc_tier: dict[str, str] = {}
+        doc_prov: dict[str, str] = {}
+        for smi, tier, prov in entries:
             try:
                 ids = _structure_ids(http, smi, _ID_PAGES)      # newest compounds first
             except Exception as e:                      # noqa: BLE001
@@ -139,6 +158,8 @@ def discover(http, ligases, cfg, progress=None, base_i=0, n_jobs=0) -> list[Reco
                     u = d.get("ucid") or ""
                     if u and u not in docs:
                         docs[u] = d
+                        doc_tier[u] = tier           # first (curated) core to find it wins
+                        doc_prov[u] = prov
                 i += 1
                 if progress:
                     progress(i, n_jobs, "warhead-discovery", lig.key, len(docs), "")
@@ -161,23 +182,35 @@ def discover(http, ligases, cfg, progress=None, base_i=0, n_jobs=0) -> list[Reco
             seen.add(pn)
             title = (d.get("ttl_en") or [""])[0] or pn
             assignee = (d.get("pa") or [""])[0]
-            e3u = lig.key.upper()
+            tier = doc_tier.get(u, "curated")
+            prov = doc_prov.get(u, "")
+            if tier == "provisional":
+                how = (f"a provisional, auto-derived {e3u} warhead core "
+                       f"({prov})" if prov else f"a provisional {e3u} warhead core")
+            else:
+                how = f"the {e3u} recruiter-warhead"
+            extra = {"discovery": "surechembl_warhead_substructure",
+                     "warhead_substructure_e3": e3u,
+                     "warhead_e3": [e3u],
+                     "warhead_core_tier": tier}
+            if prov:
+                extra["warhead_core_provenance"] = prov
             out.append(Record(
                 title=title, source="surechembl_structure", kind=PATENT,
                 ligase=lig.key,
                 url=f"https://www.surechembl.org/patent/{u}",
                 date=str(year) if year else "",
                 patent_number=pn, venue=assignee,
-                snippet=(f"SureChEMBL extracted a compound carrying the {e3u} "
-                         "recruiter-warhead substructure from this patent; the "
-                         "ligase is not necessarily named in its title/abstract/"
-                         "claims. Flagged for manual verification."),
-                extra={"discovery": "surechembl_warhead_substructure",
-                       "warhead_substructure_e3": e3u,
-                       "warhead_e3": [e3u]},
+                snippet=(f"SureChEMBL extracted a compound matching {how} "
+                         "substructure from this patent; the ligase is not "
+                         "necessarily named in its title/abstract/claims. "
+                         "Flagged for manual verification."),
+                extra=extra,
                 role="handle",
                 role_reason=(f"carries {e3u} recruiter warhead "
-                             "(SureChEMBL substructure match — review)"),
+                             + ("(SureChEMBL provisional auto-core — review)"
+                                if tier == "provisional"
+                                else "(SureChEMBL substructure match — review)")),
             ))
             kept += 1
     return out

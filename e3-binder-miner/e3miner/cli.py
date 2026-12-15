@@ -52,6 +52,11 @@ def parse(argv):
                         "even when the ligase is named in no searchable field (title/abstract/"
                         "claims) — e.g. degraders built on a VHL ligand. Flagged for review; "
                         "pairs well with --scan-patents, which then confirms the warhead.")
+    p.add_argument("--no-seed-warheads", action="store_true",
+                   help="with --discover-warheads, do NOT derive provisional warhead cores "
+                        "from this run's own confirmed binders (Bemis-Murcko scaffolds / PDB "
+                        "co-crystals). Seeding is on by default and is how discovery works for "
+                        "novel E3s that have no curated warhead yet.")
     p.add_argument("--role", choices=["any", "target", "not-handle"], default="any",
                    help="filter by the ligase's role: 'target' keeps only hits where the "
                         "ligase is the binder's target; 'not-handle' also drops handle/"
@@ -152,7 +157,8 @@ def main(argv=None):
 
     cfg = Config(since=a.since, max_results=a.max, broad=a.broad,
                  context_terms=tuple(BINDER_TERMS_EXTENDED if a.extended_terms else BINDER_TERMS_CORE),
-                 scan_patents=a.scan_patents, discover_warheads=a.discover_warheads)
+                 scan_patents=a.scan_patents, discover_warheads=a.discover_warheads,
+                 seed_warheads=not a.no_seed_warheads)
     out = Path(a.out or f"runs/{date.today().isoformat()}_" + "-".join(l.key for l in ligs)[:60]
                .replace("/", "_"))
 

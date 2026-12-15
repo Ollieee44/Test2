@@ -162,9 +162,26 @@ def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
     # see. Added to the candidate set before merge so they flow through role
     # annotation, the full-text scan and SureChEMBL enrichment like any patent.
     if cfg.discover_warheads:
-        from . import surechembl_discovery
+        from . import surechembl_discovery, warhead_seed
+        # For novel E3s with no curated warhead (and to augment the curated ones),
+        # derive provisional cores from this run's own confirmed direct binders so
+        # the rulebook extends itself. Gated by cfg.seed_warheads.
+        provisional = {}
+        if getattr(cfg, "seed_warheads", True):
+            for lig in ligases:
+                try:
+                    cores = warhead_seed.derive_cores(compounds, lig.key)
+                except Exception as e:                  # noqa: BLE001
+                    log.debug("warhead seeding failed for %s: %s", lig.key, e)
+                    cores = []
+                if cores:
+                    provisional[lig.key.upper()] = cores
+                    log.info("seeded %d provisional %s warhead core(s): %s",
+                             len(cores), lig.key,
+                             ", ".join(c["provenance"] for c in cores))
         try:
-            disc = surechembl_discovery.discover(http, ligases, cfg, progress=progress)
+            disc = surechembl_discovery.discover(http, ligases, cfg,
+                                                 provisional=provisional, progress=progress)
             records.extend(disc)
             log.info("SureChEMBL warhead-substructure discovery added %d patent(s)", len(disc))
         except Exception as e:                          # noqa: BLE001

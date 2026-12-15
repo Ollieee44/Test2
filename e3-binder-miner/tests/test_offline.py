@@ -504,6 +504,65 @@ def test_warhead_discovery_since_and_offswitch():
     assert http2.structure_queries == []
 
 
+def _cmpd(smiles, *, source="chembl", target="", pchembl=7.0, cid="X"):
+    from e3miner.compounds import Compound
+    return Compound(ligase="RNF213", smiles=smiles, source=source, source_url="",
+                    target=target, pchembl=pchembl, chembl_id=cid)
+
+
+def test_warhead_seed_derive():
+    """Provisional warhead cores are derived from a novel E3's own confirmed
+    direct binders: a scaffold shared by >=2 potent binders, plus any single PDB
+    co-crystal; weak binders, handle-pull compounds and 1-ring scaffolds drop out."""
+    from e3miner import warhead_seed
+    naph = warhead_seed._murcko("Cc1ccc2ccccc2c1")[0]     # naphthalene scaffold
+    quin = warhead_seed._murcko("Clc1ccc2ncccc2c1")[0]    # quinoline scaffold
+    comps = [
+        _cmpd("OC(=O)Cc1ccc2ccccc2c1", cid="A"),          # naphthylacetic, potent
+        _cmpd("OC(=O)CCc1ccc2ccccc2c1", cid="B"),         # naphthylpropanoic, potent -> cluster of 2
+        _cmpd("Clc1ccc2ncccc2c1", source="pdb", pchembl=None, cid="P"),  # PDB co-crystal, support 1
+        _cmpd("OC(=O)Cc1ccc2cc3ccccc3cc2c1", pchembl=5.0, cid="W"),  # weak (pchembl<6) -> excluded
+        _cmpd("OC(=O)CCc1ccc2ccccc2c1", target="BRD4", cid="H"),  # handle pull (target set) -> excluded
+    ]
+    cores = warhead_seed.derive_cores(comps, "RNF213", min_support=2)
+    by_smi = {c["smiles"]: c for c in cores}
+    # the two potent naphthalenes cluster and yield one MCS consensus core
+    # (reduced to the shared ring framework)
+    assert naph in by_smi and by_smi[naph]["support"] == 2
+    assert by_smi[naph]["provenance"] == "auto-mcs"
+    # the PDB co-crystal contributes its framework on its own
+    assert quin in by_smi and by_smi[quin]["provenance"] == "pdb-cocrystal"
+    # PDB co-crystal ranks first (ground truth)
+    assert cores[0]["provenance"] == "pdb-cocrystal"
+    # a different E3 with no binders here yields nothing
+    assert warhead_seed.derive_cores(comps, "VHL") == []
+    # every derived core is a usable multi-ring substructure query
+    from rdkit import Chem
+    for c in cores:
+        q = Chem.MolFromSmiles(c["smiles"])
+        assert q is not None and q.GetRingInfo().NumRings() >= 2
+
+
+def test_warhead_discovery_provisional():
+    """A novel E3 with no curated warhead still enters discovery via a provisional
+    auto-derived core, and the resulting record is tagged as provisional."""
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["RNF213"])[0]                          # custom E3, no curated warhead
+    assert disc._cores_for("RNF213") == []                # nothing curated
+    http = _FakeSure(ids=[42000001], docs_by_id={42000001: [_STAT6_DOC]})
+    prov = {"RNF213": [{"smiles": "c1ccc2ccccc2c1", "provenance": "auto-murcko", "support": 3}]}
+    recs = disc.discover(http, [lig], Config(discover_warheads=5), provisional=prov)
+    assert len(recs) == 1
+    r = recs[0]
+    assert r.extra["warhead_core_tier"] == "provisional"
+    assert r.extra["warhead_core_provenance"] == "auto-murcko"
+    assert r.role == "handle" and "provisional" in r.role_reason
+    # classify (post-merge annotate) keeps the provisional wording
+    from e3miner import role
+    role.annotate([r], {"RNF213": lig})
+    assert r.role == "handle" and "provisional auto-murcko" in r.role_reason
+
+
 def test_warhead_discovery_classify_and_scan():
     """A discovery record is classified 'handle' by its substructure evidence
     (before any full-text scan), and scan_patents always scans it regardless of
