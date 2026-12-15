@@ -53,6 +53,23 @@ the title, with binder/degrader vocabulary, for structured (PDB/ChEMBL/BindingDB
 evidence, and when several independent sources found the same item. The HTML
 report hides results below 3 by default; move the slider to see everything.
 
+## Run it on GitHub (no install)
+
+The workflow `.github/workflows/e3-binder-miner.yml` runs the miner on GitHub Actions:
+
+1. Open the repository's **Actions** tab, then **E3 binder miner**, then **Run workflow**.
+2. Enter ligases (e.g. `TRIM21 NEDD4 VHL`, or `all`), plus any options: sources,
+   earliest year, max results, extra synonyms, broad / extended terms.
+3. When the run finishes, its page shows a summary with the top 15 links per ligase.
+   Download the **e3-binder-results** artifact (kept 90 days) for `report.html`,
+   `links.md`, `results.csv` and `results.json`.
+   Tick *commit_results* to also save them in the repository under `e3-binder-miner/runs/`.
+
+Optional API keys go under *Settings → Secrets and variables → Actions*:
+`NCBI_API_KEY`, `S2_API_KEY`, `OPENALEX_API_KEY`. Uncomment the `schedule:`
+block in the workflow for an automatic weekly refresh. The HTTP cache carries
+over between runs, so repeat searches are quick.
+
 ## Sample output
 
 `sample_output/TRIM21_NEDD4_VHL/` holds a full run from 2026-12-15 (all 12 miners, `--max 500`): 7,053 raw hits became 5,009 unique sources, 1,205 of them scoring ≥6. Open `report.html` in a browser.
