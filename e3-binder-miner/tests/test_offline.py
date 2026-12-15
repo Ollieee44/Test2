@@ -183,6 +183,51 @@ def test_compound_classification_and_assay():
         assert cls3 == "molecular glue?"
 
 
+def test_recruiter_warhead_detection():
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    vh032 = "CC(=O)N[C@H](C(=O)N1C[C@H](O)C[C@H]1C(=O)NCc1ccc(-c2scnc2C)cc1)C(C)(C)C"
+    pom = "Nc1cccc2c1C(=O)N(C1CCC(=O)NC1=O)C2=O"
+    assert chem.recruiter_e3(vh032) == "VHL"
+    assert chem.recruiter_e3(pom) == "CRBN"
+    assert chem.recruiter_e3("CC(=O)Oc1ccccc1C(=O)O") == ""   # aspirin: none
+
+
+def test_reference_warheads():
+    from e3miner import warheads
+    from e3miner.compounds import Compound
+    refs = warheads.reference_compounds(["VHL", "CRBN"])
+    names = {c.name for c in refs}
+    assert "VH032" in names and "pomalidomide" in names
+    vh = next(c for c in refs if c.name == "VH032")
+    assert vh.recruiter == "VHL" and vh.source == "reference"
+    assert vh.cls == warheads.REF_CLASS
+    assert vh.props.get("hbd") is not None   # properties computed
+    # case-insensitive ligase match, and no spurious recruiters for an unqueried E3
+    assert warheads.reference_compounds(["vhl"]) and not warheads.reference_compounds(["BRCA1"])
+    # recruiter survives the JSON round-trip
+    c2 = Compound.from_dict(vh.to_dict())
+    assert c2.recruiter == "VHL" and c2.props.get("mw") == vh.props.get("mw")
+
+
+def test_report_has_recruiter_column():
+    from e3miner.compounds import Compound
+    lig = resolve(["VHL"])[0]
+    r = Record("VHL ligand", "https://example.org", "europepmc", ARTICLE, "VHL")
+    r.score = score(r, lig)
+    c = Compound("VHL", "CCO", "reference", "https://chembl/x", name="VH032",
+                 cls="recruiter warhead", recruiter="VHL",
+                 props={"mw": 472.6, "hbd": 3}, flags=[])
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d)
+        write_all(out, [r], [], {}, meta_for([lig], ["chembl"], Config(), 1), compounds=[c])
+        h = (out / "report.html").read_text()
+        assert "Recruiter" in h and "cl-warhead" in h
+        cj = json.loads((out / "compounds.json").read_text())
+        assert cj[0]["recruiter"] == "VHL"
+
+
 def test_surechembl_ucid():
     from e3miner.surechembl import ucid, patent_url
     assert ucid("US10787443B2") == "US-10787443-B2"

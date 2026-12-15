@@ -39,6 +39,7 @@ class Compound:
     assay_desc: str = ""        # free-text assay description
     cls: str = ""               # ligand / binder, PROTAC / bifunctional, fragment, glue?
     cls_notes: list[str] = field(default_factory=list)
+    recruiter: str = ""         # E3 recruiter warhead contained (VHL / CRBN / ...), if any
     max_phase: str = ""         # clinical phase, if any (ChEMBL)
     props: dict = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)
@@ -90,6 +91,7 @@ def _finish(ligase, smiles, source, source_url, doc_url, name, chembl_id,
         doc_url=doc_url, name=name or "", chembl_id=chembl_id or "",
         affinity_type=atype or "", affinity_nM=aff_nM, pchembl=pchembl,
         assay=assay, assay_desc=(assay_desc or "")[:200], cls=cls, cls_notes=notes,
+        recruiter=chem.recruiter_e3(smiles),
         max_phase=str(max_phase) if max_phase not in (None, "") else "",
         props=p.as_dict(), flags=p.flags, inchikey=p.inchikey or (fallback or {}).get("inchikey", ""),
     )

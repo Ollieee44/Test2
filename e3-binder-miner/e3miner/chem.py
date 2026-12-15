@@ -84,24 +84,26 @@ def triage(p: Props) -> list[str]:
 # SMARCA/IMiD etc. are handled by name; these are structural SMARTS for the two
 # dominant E3 handles, to recognise a molecule that *contains* a known recruiter
 # warhead (i.e. it is a PROTAC/conjugate built on that handle, not a fresh ligand).
+# Each entry: (display name, E3 ligase key the warhead recruits, SMARTS). Only
+# the two structurally distinctive, dominant handles are matched by substructure
+# (adding fragile SMARTS for IAP/MDM2 risks false positives); other recruiters
+# are tracked by the curated reference set and by name in role.py.
+_HANDLE_DEFS = [
+    ("cereblon (IMiD)", "CRBN", "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1"),
+    ("cereblon (glutarimide)", "CRBN", "O=C1CCC(N)C(=O)N1"),
+    ("VHL (hydroxyproline)", "VHL", "OC1CC(C(=O)N)N(C(=O))C1"),
+]
 _HANDLE_SMARTS = None
 
 
 def _handle_smarts():
     global _HANDLE_SMARTS
     if _HANDLE_SMARTS is None and HAVE_RDKIT:
-        pats = {
-            # thalidomide / IMiD glutarimide-isoindolinone (cereblon handle)
-            "cereblon (IMiD)": "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1",
-            "cereblon (glutarimide)": "O=C1CCC(N)C(=O)N1",
-            # VHL hydroxyproline (VH032/VH298 class)
-            "VHL (hydroxyproline)": "OC1CC(C(=O)N)N(C(=O))C1",
-        }
         _HANDLE_SMARTS = []
-        for name, smt in pats.items():
+        for name, e3, smt in _HANDLE_DEFS:
             m = Chem.MolFromSmarts(smt)
             if m is not None:
-                _HANDLE_SMARTS.append((name, m))
+                _HANDLE_SMARTS.append((name, e3, m))
     return _HANDLE_SMARTS or []
 
 
@@ -112,9 +114,25 @@ def contained_handle(smiles: str) -> str:
     m = Chem.MolFromSmiles(smiles)
     if m is None:
         return ""
-    for name, pat in _handle_smarts():
+    for name, e3, pat in _handle_smarts():
         if m.HasSubstructMatch(pat):
             return name
+    return ""
+
+
+def recruiter_e3(smiles: str) -> str:
+    """E3 ligase key of a recruiter warhead contained in the molecule, e.g.
+    'VHL' or 'CRBN', or '' if none is recognised. This is what lets a molecule
+    whose primary target is something else still be surfaced as E3-relevant
+    chemistry (it carries, say, a VHL warhead)."""
+    if not (HAVE_RDKIT and smiles):
+        return ""
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return ""
+    for name, e3, pat in _handle_smarts():
+        if m.HasSubstructMatch(pat):
+            return e3
     return ""
 
 

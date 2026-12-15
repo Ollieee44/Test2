@@ -16,8 +16,8 @@ from .models import Record
 CSV_FIELDS = ["ligase", "role", "role_reason", "score", "kind", "date", "title", "url",
               "doi", "pmid", "patent_number", "venue", "authors", "found_by", "extra_links",
               "snippet"]
-CMPD_FIELDS = (["ligase", "class", "smiles", "inchikey", "affinity_type", "affinity_nM",
-                "pchembl", "assay", "assay_desc", "max_phase"] + PROP_KEYS +
+CMPD_FIELDS = (["ligase", "class", "recruiter", "smiles", "inchikey", "affinity_type",
+                "affinity_nM", "pchembl", "assay", "assay_desc", "max_phase"] + PROP_KEYS +
                ["flags", "class_notes", "source", "chembl_id", "name", "source_url", "doc_url"])
 
 
@@ -117,6 +117,7 @@ def _html(path, recs, coverage, links, meta, compounds=None):
         cmpd.append({"l": c.ligase, "sm": c.smiles, "ik": c.inchikey,
                      "at": c.affinity_type, "aff": c.affinity_nM, "pc": c.pchembl,
                      "cls": c.cls, "cn": c.cls_notes, "asy": c.assay, "ad": c.assay_desc,
+                     "rec": c.recruiter, "nm": c.name,
                      "ph": c.max_phase, "fl": c.flags, "src": c.source,
                      "u": c.source_url, "doc": c.doc_url, "id": c.chembl_id,
                      **{k: d.get(k) for k in PROP_KEYS}})
@@ -176,8 +177,9 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 @media (prefers-color-scheme:dark){.fl.bro5{background:#4a3a14;color:#f0dca8}.fl.frag{background:#1b3a24;color:#bfe8c8}.fl.ro5{background:#1b344c;color:#bcd8f0}}
 .ro{display:inline-block;border-radius:9px;padding:1px 7px;font-size:11px;font-weight:600;white-space:nowrap;cursor:help}
 .ro-t{background:#bfe0c6;color:#124a24}.ro-h{background:#eccaca;color:#6b1f1f}.ro-l{background:#e6e0cf;color:#5c5024}.ro-u{background:var(--chip);color:var(--mut)}
-.fl.cl-protac{background:#e2cde8;color:#4a1f5c}.fl.cl-ligand{background:#bfe0c6;color:#124a24}.fl.cl-glue{background:#e9d8b0;color:#5c4813}.fl.cl-frag{background:#cfe0f0;color:#123a5c}
-@media (prefers-color-scheme:dark){.fl.cl-protac{background:#3a1f4a;color:#e6c8f0}.fl.cl-ligand{background:#1b3a24;color:#bfe8c8}.fl.cl-glue{background:#4a3a14;color:#f0dca8}.fl.cl-frag{background:#1b344c;color:#bcd8f0}}
+.fl.cl-protac{background:#e2cde8;color:#4a1f5c}.fl.cl-ligand{background:#bfe0c6;color:#124a24}.fl.cl-glue{background:#e9d8b0;color:#5c4813}.fl.cl-frag{background:#cfe0f0;color:#123a5c}.fl.cl-warhead{background:#f3d9c0;color:#7a3c12;font-weight:600}
+@media (prefers-color-scheme:dark){.fl.cl-protac{background:#3a1f4a;color:#e6c8f0}.fl.cl-ligand{background:#1b3a24;color:#bfe8c8}.fl.cl-glue{background:#4a3a14;color:#f0dca8}.fl.cl-frag{background:#1b344c;color:#bcd8f0}.fl.cl-warhead{background:#4a2c12;color:#f3d2b0}}
+tr.refrow{background:color-mix(in srgb,var(--acc) 7%,transparent)}.refnm{font-weight:600}
 @media (prefers-color-scheme:dark){.ro-t{background:#1b3a24;color:#bfe8c8}.ro-h{background:#4a1f1f;color:#f0c4c4}.ro-l{background:#3a3418;color:#e6dcae}}
 </style></head><body>
 <header><h1>E3 ligase binder sources</h1>
@@ -189,11 +191,12 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 <div id="view-s">
 <div class="bar">
 <select id="fl"><option value="">All ligases</option></select>
-<select id="fr" title="Is the ligase the target of the chemistry, or just a handle / boilerplate mention?">
-<option value="keep">Target + unclear (default)</option>
-<option value="target">Target only</option>
+<select id="fr" title="Is the ligase the target of the chemistry, a recruiter handle (degrader of another protein, carrying this E3's warhead), or just a boilerplate mention?">
+<option value="warhead">Targets + recruiters (default)</option>
+<option value="target">Targets only</option>
+<option value="keep">Hide recruiters &amp; boilerplate</option>
 <option value="">Show all roles</option>
-<option value="handle">Handle only</option>
+<option value="handle">Recruiters only</option>
 <option value="list">Boilerplate list only</option>
 </select>
 <select id="fk"><option value="">All source types</option></select>
@@ -213,6 +216,7 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 <select id="cl"><option value="">All ligases</option></select>
 <select id="ccls" title="binder/ligand vs PROTAC/bifunctional vs fragment vs molecular glue"><option value="">All classes</option></select>
 <select id="casy" title="binding assay (direct Kd/Ki) vs functional/cell-based readout"><option value="">All assay types</option></select>
+<select id="crec" title="molecule contains a recognised E3-recruiter warhead (VHL / cereblon ...)"><option value="">Any / no recruiter</option><option value="__any">Has a recruiter warhead</option></select>
 <select id="cfg"><option value="">All triage flags</option></select>
 <span id="cranges"></span>
 <input id="cq" type="search" placeholder="SMILES / InChIKey / ChEMBL id contains">
@@ -220,16 +224,17 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 <a id="cdl" href="#" class="mut">Download filtered CSV</a>
 </div>
 <main><table><thead><tr id="chead"></tr></thead><tbody id="ctb"></tbody></table></main>
-<p class="mut" style="padding:0 24px"><b>Affinity</b> is the strongest measured value per compound; hover <b>Assay</b> for the assay description. <b>Assay</b> = <span class="ro ro-t">binding</span> is a direct affinity (Kd/Ki); <span class="ro ro-u">functional</span> is a cell/activity readout, so an IC50 there is not a direct binding constant. <b>Class</b> splits <span class="fl cl-ligand">ligand / binder</span> (a conventional E3 ligand) from <span class="fl cl-protac">PROTAC / bifunctional</span> (a two-headed degrader that uses the ligase as a handle); hover it for notes such as a recognised recruiter warhead. Properties use RDKit when available. Flags are coarse developability buckets, not pass/fail.</p>
+<p class="mut" style="padding:0 24px"><b>Affinity</b> is the strongest measured value per compound; hover <b>Assay</b> for the assay description. <b>Assay</b> = <span class="ro ro-t">binding</span> is a direct affinity (Kd/Ki); <span class="ro ro-u">functional</span> is a cell/activity readout, so an IC50 there is not a direct binding constant. <b>Class</b> splits <span class="fl cl-ligand">ligand / binder</span> (a conventional E3 ligand) from <span class="fl cl-protac">PROTAC / bifunctional</span> (a two-headed degrader that uses the ligase as a handle); hover it for notes such as a recognised recruiter warhead. <b>Recruiter</b> <span class="fl cl-warhead">VHL</span> flags a molecule that <i>contains</i> a known E3-recruiter warhead (so a degrader built on it is E3-relevant chemistry even when its primary target is something else) — filter on it to pull out warhead-bearing matter. Rows marked ★ with a tinted background are <b>curated reference</b> recruiters (VH032, pomalidomide, LCL161 …) injected as anchors, not measured hits, so their affinity is blank. Properties use RDKit when available. Flags are coarse developability buckets, not pass/fail.</p>
 </div>
 
 <script>
 const D=__DATA__,CMPD=__CMPD__,PROPKEYS=__PROPKEYS__,COV=__COV__,LINKS=__LINKS__,META=__META__;
 const $=s=>document.querySelector(s),esc=s=>(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let sortK="s",sortD=-1;
+const RLAB={target:"target",handle:"recruiter",list:"list",unclear:"unclear"};
 const rc={};for(const r of D)rc[r.role||"unclear"]=(rc[r.role||"unclear"]||0)+1;
-const rcs=["target","unclear","handle","list"].filter(k=>rc[k]).map(k=>`${rc[k]} ${k}`).join(" · ");
-$("#sub").innerHTML=`${D.length} unique sources · ${META.ligases.length} ligases · miners: ${esc(META.sources.join(", "))} · generated ${META.generated}`+(META.since?` · since ${META.since}`:"")+(rcs?`<br><span class="mut">role of the ligase in each: ${rcs} — default view hides <b>handle</b> (ligase used to degrade another target) and <b>list</b> (named only in a boilerplate E3 enumeration)</span>`:"");
+const rcs=["target","unclear","handle","list"].filter(k=>rc[k]).map(k=>`${rc[k]} ${RLAB[k]}`).join(" · ");
+$("#sub").innerHTML=`${D.length} unique sources · ${META.ligases.length} ligases · miners: ${esc(META.sources.join(", "))} · generated ${META.generated}`+(META.since?` · since ${META.since}`:"")+(rcs?`<br><span class="mut">role of the ligase in each: ${rcs} — default view shows targets and <b>recruiters</b> (this E3's warhead used to degrade another protein) and hides only <b>list</b> (named in a boilerplate E3 enumeration)</span>`:"");
 const uniq=k=>[...new Set(D.flatMap(r=>Array.isArray(r[k])?r[k]:[r[k]]))].sort();
 for(const [id,k] of [["#fl","l"],["#fk","k"],["#fs","f"]])for(const v of uniq(k))$(id).insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
 // coverage table
@@ -237,14 +242,18 @@ const srcs=META.sources;let h=`<table class="cov"><tr><th>Ligase</th>${srcs.map(
 for(const l of META.ligases){h+=`<tr><td>${esc(l)}</td>`+srcs.map(s=>{const v=(COV[l]||{})[s];return v===-1?`<td class="bad">error</td>`:`<td class="num">${v??""}</td>`}).join("")+`<td class="links">${Object.entries(LINKS[l]||{}).map(([k,u])=>`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(k)}</a>`).join("")}</td></tr>`}
 $("#cov").innerHTML=h+"</table>";
 const ROLECLS={target:"ro-t",handle:"ro-h",list:"ro-l",unclear:"ro-u"};
-function roleOk(r){const v=$("#fr").value;if(v==="")return true;if(v==="keep")return r.role!=="handle"&&r.role!=="list";return (r.role||"unclear")===v||(v==="target"&&r.role==="target")}
+const ROLELAB={target:"target",handle:"recruiter",list:"list",unclear:"unclear"};
+function roleOk(r){const v=$("#fr").value;if(v==="")return true;
+ if(v==="warhead")return r.role!=="list";
+ if(v==="keep")return r.role!=="handle"&&r.role!=="list";
+ return (r.role||"unclear")===v}
 function rows(){const l=$("#fl").value,k=$("#fk").value,s=$("#fs").value,m=+$("#fm").value||0,q=$("#fq").value.toLowerCase();
  return D.filter(r=>(!l||r.l===l)&&roleOk(r)&&(!k||r.k===k)&&(!s||r.f.includes(s))&&r.s>=m&&(!q||(r.t+" "+r.v+" "+r.n+" "+r.pn+" "+r.a).toLowerCase().includes(q)))
  .sort((a,b)=>{const x=a[sortK],y=b[sortK];return (x>y?1:x<y?-1:0)*sortD||(b.d>a.d?1:-1)})}
 function render(){const R=rows();$("#cnt").textContent=`${R.length} shown`;
  $("#tb").innerHTML=R.slice(0,3000).map(r=>{const id=r.pn||(r.doi?"doi:"+r.doi:"")||(r.pmid?"PMID "+r.pmid:"");
  const xl=r.x.map(u=>{let h;try{h=new URL(u).hostname.replace(/^www\./,"")}catch(e){h="link"}return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(h)}</a>`}).join("");
- const ro=r.role?`<span class="ro ${ROLECLS[r.role]||""}" title="${esc(r.rr)}">${esc(r.role)}</span>`:"";
+ const ro=r.role?`<span class="ro ${ROLECLS[r.role]||""}" title="${esc(r.rr)}">${esc(ROLELAB[r.role]||r.role)}${r.role==="handle"?" "+esc(r.l):""}</span>`:"";
  return `<tr><td class="num">${r.s}</td><td>${ro}</td><td><span class="chip">${esc(r.l)}</span></td><td>${esc(r.k)}</td><td style="white-space:nowrap">${esc(r.d)}</td>
  <td class="t"><a href="${esc(r.u)}" target="_blank" rel="noopener">${esc(r.t)||esc(r.u)}</a><div class="sn">${esc(id)} · via ${r.f.map(esc).join(", ")}</div>${r.n?`<div class="sn">${esc(r.n.slice(0,280))}${r.n.length>280?"…":""}</div>`:""}<div class="xl">${xl}</div></td>
  <td>${esc(r.v)}</td></tr>`}).join("")+(R.length>3000?`<tr><td colspan=7 class="mut">Showing first 3000 — narrow the filters or use results.csv.</td></tr>`:"")}
@@ -266,21 +275,23 @@ else{
  for(const v of [...new Set(CMPD.map(c=>c.l))].sort())$("#cl").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
  for(const v of [...new Set(CMPD.map(c=>c.cls).filter(Boolean))].sort())$("#ccls").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
  for(const v of [...new Set(CMPD.map(c=>c.asy).filter(Boolean))].sort())$("#casy").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
+ for(const v of [...new Set(CMPD.map(c=>c.rec).filter(Boolean))].sort())$("#crec").insertAdjacentHTML("beforeend",`<option value="${esc(v)}">recruits ${esc(v)}</option>`);
  for(const v of [...new Set(CMPD.flatMap(c=>c.fl||[]))].sort())$("#cfg").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
  $("#cranges").innerHTML=RNGKEYS.map(([k,lab])=>`<span class="rng mut" title="${esc(PTIP[k]||lab)} (min–max)">${esc(lab)} <input id="rmin_${k}" type="number" step="any" placeholder="min"><span>–</span><input id="rmax_${k}" type="number" step="any" placeholder="max"></span>`).join("");
- const CLSCLS={"PROTAC / bifunctional":"cl-protac","ligand / binder":"cl-ligand","molecular glue?":"cl-glue","fragment":"cl-frag"};
- $("#chead").innerHTML=`<th data-c="aff">Affinity</th><th data-c="asy">Assay</th><th data-c="cls">Class</th><th data-c="l">Ligase</th><th>SMILES</th>`+PROPKEYS.map(k=>`<th data-c="${k}">${PLAB[k]}</th>`).join("")+`<th>Flags</th><th>Links</th>`;
+ const CLSCLS={"PROTAC / bifunctional":"cl-protac","ligand / binder":"cl-ligand","molecular glue?":"cl-glue","fragment":"cl-frag","recruiter warhead":"cl-warhead"};
+ $("#chead").innerHTML=`<th data-c="aff">Affinity</th><th data-c="asy">Assay</th><th data-c="cls">Class</th><th data-c="rec">Recruiter</th><th data-c="l">Ligase</th><th data-c="nm">Name</th><th>SMILES</th>`+PROPKEYS.map(k=>`<th data-c="${k}">${PLAB[k]}</th>`).join("")+`<th>Flags</th><th>Links</th>`;
  let csK="aff",csD=1;
  const cnum=(x)=>x===null||x===undefined||x===""?null:+x;
- function crows(){const l=$("#cl").value,cls=$("#ccls").value,asy=$("#casy").value,fg=$("#cfg").value,q=$("#cq").value.toLowerCase();
+ function crows(){const l=$("#cl").value,cls=$("#ccls").value,asy=$("#casy").value,rec=$("#crec").value,fg=$("#cfg").value,q=$("#cq").value.toLowerCase();
   const rg=RNGKEYS.map(([k])=>[k,cnum($("#rmin_"+k).value),cnum($("#rmax_"+k).value)]).filter(r=>r[1]!==null||r[2]!==null);
   return CMPD.filter(c=>{
    if(l&&c.l!==l)return false;if(cls&&c.cls!==cls)return false;if(asy&&c.asy!==asy)return false;
+   if(rec==="__any"){if(!c.rec)return false;}else if(rec&&c.rec!==rec)return false;
    if(fg&&!(c.fl||[]).includes(fg))return false;
    for(const [k,mn,mx] of rg){const v=c[k];
     if(mn!==null&&(v===null||v===undefined||v<mn))return false;
     if(mx!==null&&(v===null||v===undefined||v>mx))return false;}
-   if(q&&!((c.sm||"")+" "+(c.ik||"")+" "+(c.id||"")).toLowerCase().includes(q))return false;
+   if(q&&!((c.sm||"")+" "+(c.ik||"")+" "+(c.id||"")+" "+(c.nm||"")).toLowerCase().includes(q))return false;
    return true;})
   .sort((a,b)=>{let x=a[csK],y=b[csK];if(x===null||x===undefined)return 1;if(y===null||y===undefined)return -1;return (x>y?1:x<y?-1:0)*csD})}
  function crender(){const R=crows();$("#ccnt").textContent=`${R.length} compounds`;
@@ -288,18 +299,21 @@ else{
    const aff=c.aff!==null?`${c.at||""} ${c.aff>=1e4?(c.aff/1000).toFixed(0)+" µM":c.aff.toFixed(c.aff<10?2:0)+" nM"}`:(c.pc?"pChEMBL "+c.pc:"—");
    const asy=c.asy?`<span class="ro ${c.asy==='binding'?'ro-t':'ro-u'}" title="${esc(c.ad||'')}">${esc(c.asy)}</span>`:"";
    const cls=c.cls?`<span class="fl ${CLSCLS[c.cls]||''}" title="${esc((c.cn||[]).join('; '))}">${esc(c.cls)}</span>`:"";
-   const links=[c.u?`<a href="${esc(c.u)}" target="_blank" rel="noopener">${esc(c.src)}</a>`:"",c.doc?`<a href="${esc(c.doc)}" target="_blank" rel="noopener">doc</a>`:""].filter(Boolean).join(" ");
+   const rec=c.rec?`<span class="fl cl-warhead" title="contains a ${esc(c.rec)} recruiter warhead">${esc(c.rec)}</span>`:"";
+   const isref=c.src==="reference";
+   const nm=c.nm?`<span${isref?' class="refnm" title="curated reference recruiter"':''}>${esc((c.nm||"").slice(0,28))}${isref?" ★":""}</span>`:"";
+   const links=[c.u?`<a href="${esc(c.u)}" target="_blank" rel="noopener">${esc(c.src)}</a>`:(isref?'reference':''),c.doc?`<a href="${esc(c.doc)}" target="_blank" rel="noopener">doc</a>`:""].filter(Boolean).join(" ");
    const fl=(c.fl||[]).map(f=>`<span class="fl ${flClass(f)}">${esc(f)}</span>`).join("");
    const props=PROPKEYS.map(k=>`<td class="num">${c[k]??""}</td>`).join("");
-   return `<tr><td class="num" style="white-space:nowrap">${esc(aff)}${c.ph&&c.ph!=="0"?` <span class="chip">Ph ${esc(c.ph)}</span>`:""}</td><td>${asy}</td><td>${cls}</td><td><span class="chip">${esc(c.l)}</span></td>
+   return `<tr${isref?' class="refrow"':''}><td class="num" style="white-space:nowrap">${esc(aff)}${c.ph&&c.ph!=="0"?` <span class="chip">Ph ${esc(c.ph)}</span>`:""}</td><td>${asy}</td><td>${cls}</td><td>${rec}</td><td><span class="chip">${esc(c.l)}</span></td><td>${nm}</td>
    <td class="sm" title="${esc(c.sm)}">${esc((c.sm||"").slice(0,48))}${(c.sm||"").length>48?"…":""}</td>${props}<td>${fl}</td><td class="xl">${links}</td></tr>`}).join("")
    +(R.length>2000?`<tr><td colspan="99" class="mut">First 2000 shown — narrow filters or use compounds.csv.</td></tr>`:"")}
  document.querySelectorAll("#chead th[data-c]").forEach(th=>th.onclick=()=>{const k=th.dataset.c;csD=k===csK?-csD:(k==="l"||k==="cls"||k==="asy"?1:1);csK=k;if(k==="aff"&&csD!==-1)csD=1;crender()});
- ["#cl","#ccls","#casy","#cfg","#cq"].forEach(s=>$(s).addEventListener("input",crender));
+ ["#cl","#ccls","#casy","#crec","#cfg","#cq"].forEach(s=>$(s).addEventListener("input",crender));
  $("#cranges").addEventListener("input",crender);
- $("#cdl").onclick=e=>{e.preventDefault();const R=crows();const cols=["ligase","class","affinity_type","affinity_nM","pchembl","assay","assay_desc","max_phase",...PROPKEYS,"flags","class_notes","source","smiles","inchikey","chembl_id","source_url","doc_url"];
+ $("#cdl").onclick=e=>{e.preventDefault();const R=crows();const cols=["ligase","class","recruiter","name","affinity_type","affinity_nM","pchembl","assay","assay_desc","max_phase",...PROPKEYS,"flags","class_notes","source","smiles","inchikey","chembl_id","source_url","doc_url"];
   const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
-  const csv=[cols.join(",")].concat(R.map(c=>[c.l,c.cls,c.at,c.aff,c.pc,c.asy,c.ad,c.ph,...PROPKEYS.map(k=>c[k]),(c.fl||[]).join("; "),(c.cn||[]).join("; "),c.src,c.sm,c.ik,c.id,c.u,c.doc].map(q).join(","))).join("\n");
+  const csv=[cols.join(",")].concat(R.map(c=>[c.l,c.cls,c.rec,c.nm,c.at,c.aff,c.pc,c.asy,c.ad,c.ph,...PROPKEYS.map(k=>c[k]),(c.fl||[]).join("; "),(c.cn||[]).join("; "),c.src,c.sm,c.ik,c.id,c.u,c.doc].map(q).join(","))).join("\n");
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download="e3_binder_compounds.csv";a.click()};
  crender();
 }

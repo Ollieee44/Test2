@@ -232,6 +232,10 @@ def annotate(records: list[Record], lig_by_key: dict) -> None:
         role, reason = classify(r, lig)
         r.role = role
         r.role_reason = reason
-        # demote handle / boilerplate-list hits so they sink in the default ranking
-        if role in (HANDLE, LIST):
+        # Rank targets first, then recruiters (handle: the E3 is used as a
+        # recruiter warhead here — valuable for warhead discovery), then sink
+        # boilerplate enumerations hardest.
+        if role == HANDLE:
+            r.score = round(max(0.0, r.score - 2.0), 1)
+        elif role == LIST:
             r.score = round(max(0.0, r.score - 4.0), 1)

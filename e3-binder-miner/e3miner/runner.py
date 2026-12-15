@@ -83,6 +83,15 @@ def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
             if progress:
                 progress(j, n_jobs, "compounds", cs[0].ligase if cs else "?", len(cs),
                          "; ".join(errs))
+    # Curated recruiter-warhead reference anchors (VH032, pomalidomide, ...),
+    # added for every searched E3. They are kept as distinct, clearly-tagged
+    # reference rows (source="reference", class "recruiter warhead") even when the
+    # same molecule is also measured, so the canonical warhead set is always one
+    # click away via the Class / Recruiter filters. They need no network, so they
+    # are present even for a run with no bioactivity source selected.
+    if with_compounds:
+        from . import warheads
+        compounds += warheads.reference_compounds([l.key for l in ligases])
     merged = merge(records)
     from . import role, surechembl
     role.annotate(merged, {l.key: l for l in ligases})

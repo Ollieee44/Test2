@@ -88,19 +88,25 @@ Every document is therefore tagged with the ligase's **role**:
 |---|---|---|
 | `target` | the ligase itself is bound / inhibited / co-crystallised, or a ligand/glue *for it* is being discovered | shown |
 | `unclear` | not enough signal either way | shown |
-| `handle` | the ligase is used to degrade another named target (a VHL-based PROTAC of BRD4) | **hidden** |
+| `handle` (shown as **recruiter**) | the ligase is used to degrade another named target — i.e. the document discloses *this E3's recruiter warhead* embedded in a degrader (a VHL-based PROTAC of BRD4) | shown, ranked below targets |
 | `list` | the ligase is named only in a generic enumeration of E3 ligases, not exemplified | **hidden** |
 
 The classifier is a transparent keyword heuristic over title + abstract/snippet
 (see `e3miner/role.py`); each tag carries a one-line reason (hover the chip, or
 the `role_reason` column in the CSV). Structured sources (ChEMBL, BindingDB, PDB)
 are always `target` — they only list a document when something was measured or
-solved against the ligase. Handle/list hits are kept in the data but demoted and
-hidden by default; the report's **role** dropdown reveals them, and `--role`
-controls it on the command line:
+solved against the ligase.
+
+**Recruiters are shown, not hidden.** A degrader against another protein still
+carries this E3's recruiter warhead, which is exactly the chemistry an E3-binder
+hunter wants — so the default report view shows `target` + `unclear` + `handle`
+(tagged **recruiter &lt;E3&gt;**) and hides only the boilerplate `list`. The report's
+**role** dropdown (*Targets + recruiters* · *Targets only* · *Hide recruiters &
+boilerplate* · *Show all* · *Recruiters only* · *Boilerplate list only*) and the
+`--role` flag control it:
 
 ```bash
-python -m e3miner -l VHL                      # all roles, handle+list hidden in the report
+python -m e3miner -l VHL                      # targets + recruiters shown, boilerplate list hidden
 python -m e3miner -l VHL --role target        # write only target-role hits
 python -m e3miner -l VHL --role not-handle    # drop handle+list, keep target+unclear
 ```
