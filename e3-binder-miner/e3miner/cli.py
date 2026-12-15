@@ -49,15 +49,66 @@ def parse(argv):
     p.add_argument("--cache", default=str(Path.home() / ".cache" / "e3miner"),
                    help="HTTP cache directory ('' to disable)")
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--scan-patent", metavar="PATH",
+                   help="Layer-0 warhead scan of a patent text/PDF file: flag which E3 "
+                        "recruiter warheads it NAMES (obfuscation-tolerant), then exit. "
+                        "Cheap triage for patents whose structures are too garbled to mine.")
     p.add_argument("--list", action="store_true", help="list ligases and miners, then exit")
     p.add_argument("-v", "--verbose", action="store_true")
     return p.parse_args(argv)
+
+
+def _read_text(path: Path) -> str:
+    """Text of a .txt/.md file, or text extracted from a PDF (PyMuPDF if present)."""
+    raw = path.read_bytes()
+    if raw[:5] == b"%PDF-":
+        try:
+            import fitz  # PyMuPDF
+        except Exception:
+            print("reading a PDF needs PyMuPDF (pip install pymupdf); "
+                  "or pass an extracted .txt file", file=sys.stderr)
+            return ""
+        with fitz.open(stream=raw, filetype="pdf") as d:
+            return "\n".join((d[i].get_text() or "") for i in range(d.page_count))
+    return raw.decode("utf-8", "ignore")
+
+
+def _scan_patent(path_str: str) -> int:
+    from .warhead_scan import scan_document, split_examples
+    path = Path(path_str)
+    if not path.exists():
+        print(f"no such file: {path}", file=sys.stderr)
+        return 2
+    text = _read_text(path)
+    if not text.strip():
+        print("no text to scan (empty, unreadable, or image-only PDF)", file=sys.stderr)
+        return 1
+    res = scan_document(text)
+    n_examples = len(split_examples(text))
+    print(f"{path.name}: {n_examples} example block(s) scanned")
+    if not res["flagged"]:
+        print("no E3 recruiter warhead named (Layer-0). "
+              "Absence is not proof — names may be too garbled; verify structurally.")
+        return 0
+    print("FLAGGED — recruiter warhead(s) named:", ", ".join(res["e3"]))
+    for e3, n in sorted(res.get("example_counts", {}).items()):
+        idx = res.get("review_examples", {}).get(e3, [])
+        preview = ", ".join(str(i + 1) for i in idx[:20]) + (" ..." if len(idx) > 20 else "")
+        print(f"  {e3:5s} named in {n} example block(s); review #: {preview}")
+    print("signatures:")
+    for e3, label, primary in res["signatures"]:
+        print(f"  {e3:5s} {'[core]' if primary else '[corrob]'} {label}")
+    print("\nLayer-0 flag only: confirm by reconstructing + mass-checking the named "
+          "examples and matching the tiered SMARTS in chem.recruiter_detail().")
+    return 0
 
 
 def main(argv=None):
     a = parse(argv if argv is not None else sys.argv[1:])
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.WARNING,
                         format="%(levelname)s %(name)s: %(message)s")
+    if a.scan_patent:
+        return _scan_patent(a.scan_patent)
     if a.list:
         print("Miners:")
         for m in ALL.values():

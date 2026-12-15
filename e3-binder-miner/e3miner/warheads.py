@@ -49,8 +49,11 @@ REF_CLASS = "recruiter warhead"
 # a given E3's recruiter warhead — including degraders measured against some other
 # target, which the normal target-keyed pull never sees. Keyed by catalogue key.
 WARHEAD_SUBSTRUCTURE = {
-    # VHL hydroxyproline + the methyl-thiazole benzyl cap characteristic of VH ligands
-    "VHL": ["OC1CC(C(=O)NCc2ccc(-c3scnc3C)cc2)NC1"],
+    # VHL: the classic VH032 methyl-thiazole-benzyl cap, AND the broader
+    # hydroxyproline-2-carboxamide core so that VHL PROTACs with a different cap
+    # are still pulled (the narrow cap query alone misses many).
+    "VHL": ["OC1CC(C(=O)NCc2ccc(-c3scnc3C)cc2)NC1",
+            "OC1CC(C(=O)N)NC1"],
     # cereblon IMiD cores: phthalimide-glutarimide (thalidomide/pomalidomide) and
     # isoindolinone-glutarimide (lenalidomide)
     "CRBN": ["O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1",

@@ -81,17 +81,32 @@ def triage(p: Props) -> list[str]:
     return f
 
 
-# SMARCA/IMiD etc. are handled by name; these are structural SMARTS for the two
-# dominant E3 handles, to recognise a molecule that *contains* a known recruiter
-# warhead (i.e. it is a PROTAC/conjugate built on that handle, not a fresh ligand).
-# Each entry: (display name, E3 ligase key the warhead recruits, SMARTS). Only
-# the two structurally distinctive, dominant handles are matched by substructure
-# (adding fragile SMARTS for IAP/MDM2 risks false positives); other recruiters
-# are tracked by the curated reference set and by name in role.py.
+# Structural SMARTS for the dominant E3 handles, to recognise a molecule that
+# *contains* a known recruiter warhead (i.e. it is a PROTAC/conjugate built on
+# that handle, not a fresh ligand). Detectors are TIERED by how much they assume:
+#   canonical    the handle exactly as first published (VH032, thalidomide, ...)
+#   generalized  the minimal conserved E3-contact pharmacophore, so later-
+#                generation analogues of the same warhead still match.
+# This tiering is deliberate: keying only on the canonical ligand silently misses
+# novel-but-real warheads. The classic VHL ligand is a 4-hydroxyproline-2-
+# *carboxamide* (2 H-bond donors), but newer VHL engagers replace the C2
+# carboxamide with a C2 heteroaryl and keep only the hydroxyl (1 HBD) — the
+# generalized "N-acyl-4-hydroxypyrrolidine" core catches both. Likewise newer
+# cereblon binders attach through the glutarimide *nitrogen* rather than C3.
+# Each entry: (display name, E3 ligase key recruited, SMARTS, tier).
 _HANDLE_DEFS = [
-    ("cereblon (IMiD)", "CRBN", "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1"),
-    ("cereblon (glutarimide)", "CRBN", "O=C1CCC(N)C(=O)N1"),
-    ("VHL (hydroxyproline)", "VHL", "OC1CC(C(=O)N)N(C(=O))C1"),
+    ("VHL (hydroxyproline-2-carboxamide)", "VHL",
+     "[OX2H]C1C[CH](N(C1)C=O)C(=O)N", "canonical"),
+    ("VHL (4-hydroxypyrrolidine core)", "VHL",
+     "[OX2H][CH]1C[CH]([#6])N([CX3]=[OX1])C1", "generalized"),
+    ("cereblon (phthalimide-glutarimide)", "CRBN",
+     "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1", "canonical"),
+    ("cereblon (isoindolinone-glutarimide)", "CRBN",
+     "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1", "canonical"),
+    ("cereblon (N-linked glutarimide)", "CRBN",
+     "O=C1CCCC(=O)N1[!#1]", "generalized"),
+    ("cereblon (C3-substituted glutarimide)", "CRBN",
+     "O=C1CCC([!#1])C(=O)N1", "generalized"),
 ]
 _HANDLE_SMARTS = None
 
@@ -100,24 +115,32 @@ def _handle_smarts():
     global _HANDLE_SMARTS
     if _HANDLE_SMARTS is None and HAVE_RDKIT:
         _HANDLE_SMARTS = []
-        for name, e3, smt in _HANDLE_DEFS:
+        for name, e3, smt, tier in _HANDLE_DEFS:
             m = Chem.MolFromSmarts(smt)
             if m is not None:
-                _HANDLE_SMARTS.append((name, e3, m))
+                _HANDLE_SMARTS.append((name, e3, m, tier))
     return _HANDLE_SMARTS or []
+
+
+def recruiter_detail(smiles: str) -> tuple[str, str, str]:
+    """(E3 key, tier, handle name) of the recruiter warhead contained in the
+    molecule, or ('', '', '') if none is recognised. The tier ('canonical' /
+    'generalized') lets callers treat a generalized-only match as a flag for
+    manual confirmation rather than a certainty."""
+    if not (HAVE_RDKIT and smiles):
+        return ("", "", "")
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return ("", "", "")
+    for name, e3, pat, tier in _handle_smarts():
+        if m.HasSubstructMatch(pat):
+            return (e3, tier, name)
+    return ("", "", "")
 
 
 def contained_handle(smiles: str) -> str:
     """Name of a known E3 recruiter warhead contained in the molecule, if any."""
-    if not (HAVE_RDKIT and smiles):
-        return ""
-    m = Chem.MolFromSmiles(smiles)
-    if m is None:
-        return ""
-    for name, e3, pat in _handle_smarts():
-        if m.HasSubstructMatch(pat):
-            return name
-    return ""
+    return recruiter_detail(smiles)[2]
 
 
 def recruiter_e3(smiles: str) -> str:
@@ -125,15 +148,7 @@ def recruiter_e3(smiles: str) -> str:
     'VHL' or 'CRBN', or '' if none is recognised. This is what lets a molecule
     whose primary target is something else still be surfaced as E3-relevant
     chemistry (it carries, say, a VHL warhead)."""
-    if not (HAVE_RDKIT and smiles):
-        return ""
-    m = Chem.MolFromSmiles(smiles)
-    if m is None:
-        return ""
-    for name, e3, pat in _handle_smarts():
-        if m.HasSubstructMatch(pat):
-            return e3
-    return ""
+    return recruiter_detail(smiles)[0]
 
 
 def classify_compound(p: Props, smiles: str = "", assay_type: str = "", name: str = "") -> tuple[str, list[str]]:

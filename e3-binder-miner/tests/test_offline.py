@@ -194,6 +194,83 @@ def test_recruiter_warhead_detection():
     assert chem.recruiter_e3("CC(=O)Oc1ccccc1C(=O)O") == ""   # aspirin: none
 
 
+def test_recruiter_tiers_and_new_generation():
+    """The tiered detectors must catch later-generation warheads the canonical
+    ligand SMARTS would miss: a 1-HBD VHL engager whose C2 carboxamide is
+    replaced by a heteroaryl, and an N-linked (rather than C3-linked) glutarimide.
+    Mass/stereo-independent; this is the fix for silently mislabelling such
+    compounds as having 'no recruiter'."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    # classic VHL ligand -> matched at the canonical tier
+    vh032 = "CC(=O)N[C@H](C(=O)N1C[C@H](O)C[C@H]1C(=O)NCc1ccc(-c2scnc2C)cc1)C(C)(C)C"
+    e3, tier, name = chem.recruiter_detail(vh032)
+    assert e3 == "VHL" and tier == "canonical"
+    # new-generation VHL: N-acyl-4-hydroxy-2-(thiazol-4-yl)pyrrolidine, 1 HBD,
+    # no C2 carboxamide -> only the generalized core catches it
+    newgen_vhl = "CC(=O)N1CC(O)CC1c1cscn1"
+    e3, tier, name = chem.recruiter_detail(newgen_vhl)
+    assert e3 == "VHL" and tier == "generalized", (e3, tier)
+    assert chem.from_smiles(newgen_vhl).hbd == 1      # the 1-HBD signature
+    # N-linked glutarimide (cereblon) that the old C3-substituted SMARTS missed
+    nlinked_crbn = "O=C1CCCC(=O)N1c1ccc(F)cc1"
+    e3, tier, _ = chem.recruiter_detail(nlinked_crbn)
+    assert e3 == "CRBN" and tier == "generalized", (e3, tier)
+    # a bare, unsubstituted glutarimide is NOT a recruiter flag (needs a handle)
+    assert chem.recruiter_e3("O=C1CCCC(=O)N1") == ""
+    # a plain 3-hydroxypyrrolidine must not read as VHL
+    assert chem.recruiter_e3("OC1CCNC1") == ""
+
+
+def test_warhead_name_scanner():
+    """Layer-0: flag a warhead from (obfuscated) NAME text, no structure needed."""
+    from e3miner import warhead_scan as ws
+    # canon absorbs injected spaces, digits, punctuation and the v->y / ii->n tactics
+    assert ws.canon("4-Hydroxy-pyrrolidin-1-yl") == "hydroxypyrrolidinyl"
+    assert "pyrrolidin" in ws.canon("pvrrolidin")          # v->y
+    # classic VHL name (hydroxyproline adjacent to pyrrolidine)
+    classic = "(2S,4R)-4-hydroxypyrrolidine-2-carboxamide, N-ethyl-S-methylsulfonimidoyl"
+    hits = ws.scan_text(classic)
+    assert any(h.e3 == "VHL" and h.primary for h in hits)
+    # new-gen VHL name: C2 heteroaryl sits BETWEEN hydroxy and pyrrolidin -> the
+    # proximity pattern still fires (a bare substring would miss it)
+    newgen = "4-hydroxy-2-(2-(1-methyl-1H-pyrazol-4-yl)thiazol-4-yl)pyrrolidin-1-yl"
+    assert any(h.e3 == "VHL" and h.primary for h in ws.scan_text(newgen))
+    # obfuscated spelling (v->y, injected spaces) of the same core still flags
+    obf = "4- hydroxy -2- (thiazol-4-vl) pvrrolidin -1- vl"
+    assert any(h.e3 == "VHL" and h.primary for h in ws.scan_text(obf))
+    # CRBN names: glutarimide / dioxopiperidine and named IMiDs
+    assert any(h.e3 == "CRBN" for h in ws.scan_text("...amino)piperidine-2,6-dione"))
+    assert any(h.e3 == "CRBN" for h in ws.scan_text("built on pomalidomide"))
+    # a benign molecule name raises no primary flag
+    assert not any(h.primary for h in ws.scan_text("acetylsalicylic acid (aspirin)"))
+    # patent-level roll-up over example blocks, with a per-E3 review queue
+    blocks = [classic, newgen, "unrelated pyrimidine intermediate",
+              "...3-(aryl)piperidine-2,6-dione degrader"]
+    res = ws.scan_patent(" ".join(blocks), blocks)
+    assert res["flagged"] is True
+    assert "VHL" in res["e3"] and res["example_counts"]["VHL"] == 2
+    assert res["example_counts"].get("CRBN") == 1
+    assert res["review_examples"]["VHL"] == [0, 1]
+
+
+def test_warhead_scan_document_splitting():
+    from e3miner import warhead_scan as ws
+    doc = ("preamble that should be ignored\n"
+           "EXAMPLE 1\n(2S,4R)-4-hydroxypyrrolidine-2-carboxamide ...\n"
+           "EXAMPLE 2\nsome pyrimidine intermediate, no warhead\n"
+           "EXAMPLE 3\n3-(aryl)piperidine-2,6-dione degrader\n")
+    blocks = ws.split_examples(doc)
+    assert len(blocks) == 3 and blocks[0].startswith("EXAMPLE 1")
+    res = ws.scan_document(doc)
+    assert res["flagged"] and res["example_counts"] == {"VHL": 1, "CRBN": 1}
+    # no EXAMPLE headings -> whole text scanned as one block
+    assert ws.split_examples("just 4-hydroxypyrrolidine-2-carboxamide prose") == \
+        ["just 4-hydroxypyrrolidine-2-carboxamide prose"]
+    assert ws.split_examples("   ") == []
+
+
 def test_reference_warheads():
     from e3miner import warheads
     from e3miner.compounds import Compound
