@@ -116,6 +116,11 @@ def test_report_with_compounds():
         cj = json.loads((out / "compounds.json").read_text())
         assert cj[0]["mw"] == 450 and cj[0]["affinity_nM"] == 12.0
         assert "Compounds &amp; properties" in (out / "report.html").read_text()
+    # round-trip: to_dict() flattens props, from_dict() must re-nest them
+    c2 = Compound.from_dict(c.to_dict())
+    assert c2.props.get("mw") == 450 and c2.props.get("qed") == 0.6
+    assert "mw" not in c2.__dict__ or "mw" not in Compound.__dataclass_fields__
+    assert c2.to_dict()["logp"] == 3.1 and c2.affinity_nM == 12.0
 
 
 

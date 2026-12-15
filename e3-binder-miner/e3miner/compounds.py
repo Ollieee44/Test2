@@ -50,6 +50,15 @@ class Compound:
         d.pop("props")
         return d
 
+    @classmethod
+    def from_dict(cls, d: dict) -> "Compound":
+        """Rebuild from a to_dict() mapping: flattened property keys are
+        re-nested into props so the round-trip is lossless."""
+        fields = cls.__dataclass_fields__
+        kw = {k: v for k, v in d.items() if k in fields and k != "props"}
+        kw["props"] = {k: v for k, v in d.items() if k not in fields}
+        return cls(**kw)
+
 
 # ChEMBL assay_type codes -> human labels
 ASSAY_LABEL = {"B": "binding", "F": "functional", "A": "ADME", "T": "toxicity",
