@@ -45,6 +45,18 @@ WARHEADS = [
 
 REF_CLASS = "recruiter warhead"
 
+# Substructure queries (SMILES) used to pull, from ChEMBL, molecules that *carry*
+# a given E3's recruiter warhead — including degraders measured against some other
+# target, which the normal target-keyed pull never sees. Keyed by catalogue key.
+WARHEAD_SUBSTRUCTURE = {
+    # VHL hydroxyproline + the methyl-thiazole benzyl cap characteristic of VH ligands
+    "VHL": ["OC1CC(C(=O)NCc2ccc(-c3scnc3C)cc2)NC1"],
+    # cereblon IMiD cores: phthalimide-glutarimide (thalidomide/pomalidomide) and
+    # isoindolinone-glutarimide (lenalidomide)
+    "CRBN": ["O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1",
+             "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1"],
+}
+
 
 def _ci_match(key: str, wanted: set[str]) -> str:
     """Return the caller's spelling of a ligase key that matches `key`

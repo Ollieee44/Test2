@@ -83,6 +83,23 @@ def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
             if progress:
                 progress(j, n_jobs, "compounds", cs[0].ligase if cs else "?", len(cs),
                          "; ".join(errs))
+    # Warhead-bearing degraders measured against ANOTHER target (ChEMBL
+    # substructure search per E3 warhead): captures e.g. a VHL PROTAC tested
+    # against STAT6, which the target-keyed pull never sees. Each has real
+    # activity data; capped at 25 strongest per E3.
+    if want_cmpd and "chembl" in source_names:
+        from . import compounds as _cm
+        have = {(c.ligase, c.inchikey) for c in compounds if c.inchikey}
+        for lig in ligases:
+            try:
+                wc = _cm.from_chembl_warhead(http, lig, max_keep=25)
+            except Exception as e:
+                cmpd_errs.append(f"warhead-compounds/{lig.key}: {type(e).__name__}: {e}"[:200])
+                continue
+            for c in wc:
+                if (c.ligase, c.inchikey) not in have:
+                    have.add((c.ligase, c.inchikey))
+                    compounds.append(c)
     # Curated recruiter-warhead reference anchors (VH032, pomalidomide, ...),
     # added for every searched E3. They are kept as distinct, clearly-tagged
     # reference rows (source="reference", class "recruiter warhead") even when the

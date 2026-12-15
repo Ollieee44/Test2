@@ -223,9 +223,23 @@ def test_report_has_recruiter_column():
         out = Path(d)
         write_all(out, [r], [], {}, meta_for([lig], ["chembl"], Config(), 1), compounds=[c])
         h = (out / "report.html").read_text()
-        assert "Recruiter" in h and "cl-warhead" in h
+        assert "Recruiter" in h and "cl-warhead" in h and "Measured vs" in h
         cj = json.loads((out / "compounds.json").read_text())
         assert cj[0]["recruiter"] == "VHL"
+
+
+def test_warhead_crosstarget_plumbing():
+    # the "measured vs" target field round-trips and the warhead substructure
+    # queries are defined for the established handles
+    from e3miner.compounds import Compound
+    from e3miner import warheads
+    assert "VHL" in warheads.WARHEAD_SUBSTRUCTURE and "CRBN" in warheads.WARHEAD_SUBSTRUCTURE
+    c = Compound("VHL", "CCO", "chembl-warhead", "u", recruiter="VHL",
+                 target="Estrogen receptor", cls="PROTAC / bifunctional",
+                 affinity_type="IC50", affinity_nM=0.5, props={"mw": 1000})
+    c2 = Compound.from_dict(c.to_dict())
+    assert c2.target == "Estrogen receptor" and c2.recruiter == "VHL"
+    assert c2.to_dict()["target"] == "Estrogen receptor"
 
 
 def test_surechembl_ucid():

@@ -16,7 +16,7 @@ from .models import Record
 CSV_FIELDS = ["ligase", "role", "role_reason", "score", "kind", "date", "title", "url",
               "doi", "pmid", "patent_number", "venue", "authors", "found_by", "extra_links",
               "snippet"]
-CMPD_FIELDS = (["ligase", "class", "recruiter", "smiles", "inchikey", "affinity_type",
+CMPD_FIELDS = (["ligase", "class", "recruiter", "target", "smiles", "inchikey", "affinity_type",
                 "affinity_nM", "pchembl", "assay", "assay_desc", "max_phase"] + PROP_KEYS +
                ["flags", "class_notes", "source", "chembl_id", "name", "source_url", "doc_url"])
 
@@ -117,7 +117,7 @@ def _html(path, recs, coverage, links, meta, compounds=None):
         cmpd.append({"l": c.ligase, "sm": c.smiles, "ik": c.inchikey,
                      "at": c.affinity_type, "aff": c.affinity_nM, "pc": c.pchembl,
                      "cls": c.cls, "cn": c.cls_notes, "asy": c.assay, "ad": c.assay_desc,
-                     "rec": c.recruiter, "nm": c.name,
+                     "rec": c.recruiter, "tgt": c.target, "nm": c.name,
                      "ph": c.max_phase, "fl": c.flags, "src": c.source,
                      "u": c.source_url, "doc": c.doc_url, "id": c.chembl_id,
                      **{k: d.get(k) for k in PROP_KEYS}})
@@ -279,7 +279,7 @@ else{
  for(const v of [...new Set(CMPD.flatMap(c=>c.fl||[]))].sort())$("#cfg").insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
  $("#cranges").innerHTML=RNGKEYS.map(([k,lab])=>`<span class="rng mut" title="${esc(PTIP[k]||lab)} (min–max)">${esc(lab)} <input id="rmin_${k}" type="number" step="any" placeholder="min"><span>–</span><input id="rmax_${k}" type="number" step="any" placeholder="max"></span>`).join("");
  const CLSCLS={"PROTAC / bifunctional":"cl-protac","ligand / binder":"cl-ligand","molecular glue?":"cl-glue","fragment":"cl-frag","recruiter warhead":"cl-warhead"};
- $("#chead").innerHTML=`<th data-c="aff">Affinity</th><th data-c="asy">Assay</th><th data-c="cls">Class</th><th data-c="rec">Recruiter</th><th data-c="l">Ligase</th><th data-c="nm">Name</th><th>SMILES</th>`+PROPKEYS.map(k=>`<th data-c="${k}">${PLAB[k]}</th>`).join("")+`<th>Flags</th><th>Links</th>`;
+ $("#chead").innerHTML=`<th data-c="aff">Affinity</th><th data-c="asy">Assay</th><th data-c="cls">Class</th><th data-c="rec">Recruiter</th><th data-c="tgt">Measured vs</th><th data-c="l">Ligase</th><th data-c="nm">Name</th><th>SMILES</th>`+PROPKEYS.map(k=>`<th data-c="${k}">${PLAB[k]}</th>`).join("")+`<th>Flags</th><th>Links</th>`;
  let csK="aff",csD=1;
  const cnum=(x)=>x===null||x===undefined||x===""?null:+x;
  function crows(){const l=$("#cl").value,cls=$("#ccls").value,asy=$("#casy").value,rec=$("#crec").value,fg=$("#cfg").value,q=$("#cq").value.toLowerCase();
@@ -291,7 +291,7 @@ else{
    for(const [k,mn,mx] of rg){const v=c[k];
     if(mn!==null&&(v===null||v===undefined||v<mn))return false;
     if(mx!==null&&(v===null||v===undefined||v>mx))return false;}
-   if(q&&!((c.sm||"")+" "+(c.ik||"")+" "+(c.id||"")+" "+(c.nm||"")).toLowerCase().includes(q))return false;
+   if(q&&!((c.sm||"")+" "+(c.ik||"")+" "+(c.id||"")+" "+(c.nm||"")+" "+(c.tgt||"")).toLowerCase().includes(q))return false;
    return true;})
   .sort((a,b)=>{let x=a[csK],y=b[csK];if(x===null||x===undefined)return 1;if(y===null||y===undefined)return -1;return (x>y?1:x<y?-1:0)*csD})}
  function crender(){const R=crows();$("#ccnt").textContent=`${R.length} compounds`;
@@ -300,20 +300,21 @@ else{
    const asy=c.asy?`<span class="ro ${c.asy==='binding'?'ro-t':'ro-u'}" title="${esc(c.ad||'')}">${esc(c.asy)}</span>`:"";
    const cls=c.cls?`<span class="fl ${CLSCLS[c.cls]||''}" title="${esc((c.cn||[]).join('; '))}">${esc(c.cls)}</span>`:"";
    const rec=c.rec?`<span class="fl cl-warhead" title="contains a ${esc(c.rec)} recruiter warhead">${esc(c.rec)}</span>`:"";
+   const tgt=c.tgt?`<span class="chip" title="activity measured against this protein (the E3 is the handle here)">${esc(c.tgt.slice(0,34))}</span>`:"";
    const isref=c.src==="reference";
    const nm=c.nm?`<span${isref?' class="refnm" title="curated reference recruiter"':''}>${esc((c.nm||"").slice(0,28))}${isref?" ★":""}</span>`:"";
    const links=[c.u?`<a href="${esc(c.u)}" target="_blank" rel="noopener">${esc(c.src)}</a>`:(isref?'reference':''),c.doc?`<a href="${esc(c.doc)}" target="_blank" rel="noopener">doc</a>`:""].filter(Boolean).join(" ");
    const fl=(c.fl||[]).map(f=>`<span class="fl ${flClass(f)}">${esc(f)}</span>`).join("");
    const props=PROPKEYS.map(k=>`<td class="num">${c[k]??""}</td>`).join("");
-   return `<tr${isref?' class="refrow"':''}><td class="num" style="white-space:nowrap">${esc(aff)}${c.ph&&c.ph!=="0"?` <span class="chip">Ph ${esc(c.ph)}</span>`:""}</td><td>${asy}</td><td>${cls}</td><td>${rec}</td><td><span class="chip">${esc(c.l)}</span></td><td>${nm}</td>
+   return `<tr${isref?' class="refrow"':''}><td class="num" style="white-space:nowrap">${esc(aff)}${c.ph&&c.ph!=="0"?` <span class="chip">Ph ${esc(c.ph)}</span>`:""}</td><td>${asy}</td><td>${cls}</td><td>${rec}</td><td>${tgt}</td><td><span class="chip">${esc(c.l)}</span></td><td>${nm}</td>
    <td class="sm" title="${esc(c.sm)}">${esc((c.sm||"").slice(0,48))}${(c.sm||"").length>48?"…":""}</td>${props}<td>${fl}</td><td class="xl">${links}</td></tr>`}).join("")
    +(R.length>2000?`<tr><td colspan="99" class="mut">First 2000 shown — narrow filters or use compounds.csv.</td></tr>`:"")}
  document.querySelectorAll("#chead th[data-c]").forEach(th=>th.onclick=()=>{const k=th.dataset.c;csD=k===csK?-csD:(k==="l"||k==="cls"||k==="asy"?1:1);csK=k;if(k==="aff"&&csD!==-1)csD=1;crender()});
  ["#cl","#ccls","#casy","#crec","#cfg","#cq"].forEach(s=>$(s).addEventListener("input",crender));
  $("#cranges").addEventListener("input",crender);
- $("#cdl").onclick=e=>{e.preventDefault();const R=crows();const cols=["ligase","class","recruiter","name","affinity_type","affinity_nM","pchembl","assay","assay_desc","max_phase",...PROPKEYS,"flags","class_notes","source","smiles","inchikey","chembl_id","source_url","doc_url"];
+ $("#cdl").onclick=e=>{e.preventDefault();const R=crows();const cols=["ligase","class","recruiter","measured_vs","name","affinity_type","affinity_nM","pchembl","assay","assay_desc","max_phase",...PROPKEYS,"flags","class_notes","source","smiles","inchikey","chembl_id","source_url","doc_url"];
   const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;
-  const csv=[cols.join(",")].concat(R.map(c=>[c.l,c.cls,c.rec,c.nm,c.at,c.aff,c.pc,c.asy,c.ad,c.ph,...PROPKEYS.map(k=>c[k]),(c.fl||[]).join("; "),(c.cn||[]).join("; "),c.src,c.sm,c.ik,c.id,c.u,c.doc].map(q).join(","))).join("\n");
+  const csv=[cols.join(",")].concat(R.map(c=>[c.l,c.cls,c.rec,c.tgt,c.nm,c.at,c.aff,c.pc,c.asy,c.ad,c.ph,...PROPKEYS.map(k=>c[k]),(c.fl||[]).join("; "),(c.cn||[]).join("; "),c.src,c.sm,c.ik,c.id,c.u,c.doc].map(q).join(","))).join("\n");
   const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download="e3_binder_compounds.csv";a.click()};
  crender();
 }

@@ -40,6 +40,7 @@ class Compound:
     cls: str = ""               # ligand / binder, PROTAC / bifunctional, fragment, glue?
     cls_notes: list[str] = field(default_factory=list)
     recruiter: str = ""         # E3 recruiter warhead contained (VHL / CRBN / ...), if any
+    target: str = ""            # protein the activity was measured against (POI, when not the E3 itself)
     max_phase: str = ""         # clinical phase, if any (ChEMBL)
     props: dict = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)
@@ -191,6 +192,112 @@ def from_bindingdb(http, lig: Ligase, max_compounds: int):
         yield _finish(lig.key, sm, "bindingdb", url, doc, "", "",
                       r.get("affinity_type"), aff, None, "", None,
                       assay_code="B", assay_desc="BindingDB measured affinity")
+
+
+def _lig_target_re(lig: Ligase):
+    import re
+    terms = [t for t in (lig.gene, lig.key, *lig.terms, *lig.extra_genes) if len(t) >= 3]
+    alt = "|".join(re.escape(t) for t in sorted(set(terms), key=len, reverse=True))
+    return re.compile(r"(?<![A-Za-z0-9])(?:" + alt + r")(?![A-Za-z0-9])", re.I)
+
+
+def from_chembl_warhead(http, lig: Ligase, max_keep: int = 25, max_candidates: int = 400):
+    """Molecules in ChEMBL that *carry* this E3's recruiter warhead but were
+    measured against some *other* target — i.e. degraders using the E3 as a
+    handle, which the target-keyed pull never surfaces. Every hit has real
+    activity data (binding / functional / ADME); returns the strongest-measured
+    `max_keep`, each tagged with the E3 it recruits and the target (POI) it was
+    tested against."""
+    from .warheads import WARHEAD_SUBSTRUCTURE
+    frags = WARHEAD_SUBSTRUCTURE.get(lig.key)
+    if not frags:
+        for k, v in WARHEAD_SUBSTRUCTURE.items():   # case-insensitive key match
+            if k.lower() == lig.key.lower():
+                frags = v
+                break
+    if not frags:
+        return []
+    # 1) candidate molecules containing the warhead substructure
+    cand, seen = [], set()
+    for frag in frags:
+        try:
+            d = http.json(f"{CHEMBL}/substructure/{frag}.json",
+                          params={"limit": 1000, "only": "molecule_chembl_id"})
+        except Exception as e:
+            log.warning("warhead substructure search failed (%s): %s", lig.key, e)
+            continue
+        for m in d.get("molecules", []):
+            mid = m.get("molecule_chembl_id")
+            if mid and mid not in seen:
+                seen.add(mid); cand.append(mid)
+            if len(cand) >= max_candidates:
+                break
+        if len(cand) >= max_candidates:
+            break
+    if not cand:
+        return []
+    # 2) cross-target activities (exclude the E3 itself; keep binding/functional/ADME)
+    lig_re = _lig_target_re(lig)
+    best = {}
+    for b in range(0, len(cand), 40):
+        batch = cand[b:b + 40]
+        try:
+            d = http.json(f"{CHEMBL}/activity.json", params={
+                "molecule_chembl_id__in": ",".join(batch), "assay_type__in": "B,F,A",
+                "limit": 1000, "only": "molecule_chembl_id,target_pref_name,standard_type,"
+                "standard_value,standard_units,pchembl_value,assay_type,assay_description,"
+                "document_chembl_id"})
+        except Exception as e:
+            log.warning("warhead activity fetch stopped (%s): %s", lig.key, e)
+            break
+        for a in d.get("activities", []):
+            tgt = a.get("target_pref_name") or ""
+            if not tgt or tgt == "Unchecked" or lig_re.search(tgt):
+                continue   # drop no-target and same-target (already in the normal pull)
+            mid = a.get("molecule_chembl_id")
+            pc = _num(a.get("pchembl_value"))
+            prev = best.get(mid)
+            if prev and (pc is None or (prev[1] is not None and prev[1] >= pc)):
+                continue
+            best[mid] = (a, pc, tgt)
+    if not best:
+        return []
+    # 3) strongest-measured first, keep max_keep
+    ranked = sorted(best.items(), key=lambda kv: (kv[1][1] is None, -(kv[1][1] or 0)))[:max_keep]
+    ids = [mid for mid, _ in ranked]
+    # 4) structures + properties
+    meta = {}
+    for i in range(0, len(ids), 50):
+        chunk = ids[i:i + 50]
+        d = http.json(f"{CHEMBL}/molecule.json", params={
+            "molecule_chembl_id__in": ",".join(chunk), "limit": 50,
+            "only": "molecule_chembl_id,pref_name,max_phase,molecule_properties,molecule_structures"})
+        for m in d.get("molecules", []):
+            meta[m["molecule_chembl_id"]] = m
+    out = []
+    for mid, (a, pc, tgt) in ranked:
+        m = meta.get(mid, {})
+        sm = (m.get("molecule_structures") or {}).get("canonical_smiles")
+        if not sm:
+            continue
+        mp = m.get("molecule_properties") or {}
+        fb = {"mw": mp.get("full_mwt"), "logp": mp.get("alogp"), "hbd": mp.get("hbd"),
+              "hba": mp.get("hba"), "tpsa": mp.get("psa"), "rotb": mp.get("rtb"),
+              "aromatic_rings": mp.get("aromatic_rings"), "heavy_atoms": mp.get("heavy_atoms"),
+              "qed": mp.get("qed_weighted"), "ro5_violations": mp.get("num_ro5_violations")}
+        did = a.get("document_chembl_id")
+        doc_url = f"https://www.ebi.ac.uk/chembl/document_report_card/{did}/" if did else ""
+        c = _finish(lig.key, sm, "chembl-warhead",
+                    f"https://www.ebi.ac.uk/chembl/compound_report_card/{mid}/",
+                    doc_url, m.get("pref_name"), mid, a.get("standard_type"),
+                    _nM(a.get("standard_value"), a.get("standard_units")), pc,
+                    m.get("max_phase"), fb,
+                    assay_code=a.get("assay_type", ""), assay_desc=a.get("assay_description", ""))
+        c.target = tgt
+        if not c.recruiter:
+            c.recruiter = lig.key
+        out.append(c)
+    return out
 
 
 def collect(http, lig: Ligase, sources: list[str], max_compounds: int = 4000):

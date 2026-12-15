@@ -129,9 +129,38 @@ For every compound you also get, beyond the properties below:
   is flagged so you can separate genuine E3 ligands from PROTACs that happen to
   bind the E3 through a known recruiter. Where RDKit recognises a known recruiter
   warhead (an IMiD/cereblon or VHL hydroxyproline substructure) it is noted.
+- **Recruiter** — the E3 whose recruiter warhead the molecule *contains*
+  (`VHL`, `CRBN`, …), detected by substructure. Filter on it to pull out
+  warhead-bearing chemistry.
+- **Measured vs** — for cross-target warhead hits (below), the protein (POI) the
+  activity was actually measured against.
 
-The report's Compounds tab has dropdown filters for both, so you can, e.g., show
-only `ligand / binder` compounds measured in a `binding` assay.
+The report's Compounds tab has dropdown filters for class, assay and recruiter,
+plus min–max range filters on every property column, so you can, e.g., show only
+`ligand / binder` compounds measured in a `binding` assay, or every VHL-warhead
+molecule with HBD ≤ 1.
+
+### Recruiter warheads: reference anchors + cross-target capture
+
+Because an E3 recruiter warhead is useful chemistry *wherever* it appears, two
+extra streams feed the compound table:
+
+- **Curated reference anchors** — the canonical recruiters (VH032, VH298,
+  thalidomide, lenalidomide, pomalidomide, LCL161, nutlin-3, milademetan), with
+  ChEMBL-sourced SMILES, are always present for whichever E3 you search (rows
+  marked ★, `source=reference`, class *recruiter warhead*), so the known warhead
+  set and its properties are one filter away.
+- **Cross-target warhead compounds** — a ChEMBL *substructure* search for each
+  E3's warhead surfaces degraders that carry it but were measured against **some
+  other target** (a VHL PROTAC tested against the estrogen receptor, BRD4, …).
+  The target-keyed pull never sees these, yet they are exactly the warhead
+  chemistry a binder hunter wants. Each hit has real activity data
+  (binding / functional / ADME), is tagged with its recruiter and the **Measured
+  vs** target, and the 25 strongest per E3 are kept (`source=chembl-warhead`).
+  Note the dual limitation: structures with *structured activity data* only exist
+  once a compound is curated into ChEMBL, so a brand-new patent's PROTACs appear
+  here only after curation (there is no public API that returns a fresh patent's
+  compounds *with* assay data).
 
 
 Alongside the document links, each run extracts the **individual binders** with a
