@@ -8627,7 +8627,7 @@ Browse: [Europe PMC](https://europepmc.org/search?query=%28TITLE_ABS%3A%28%22VHL
   - also: [doi.org](https://doi.org/10.1021/acs.jmedchem.8b01596)
 - [BindingDB curated set: 1 affinities vs von Hippel-Lindau disease tumor suppressor (PMID 23977883)](https://pubmed.ncbi.nlm.nih.gov/23977883/) (2013 — J Med Chem; doi:10.1021/jm400386j; score 8.5)
   - also: [doi.org](https://doi.org/10.1021/jm400386j)
-- [PROTACs Targeting BRM (SMARCA2) Afford Selective <i>In Vivo</i> Degradation over BRG1 (SMARCA4) and Are Active in BRG1 Mutant Xenograft Tumor Models.](https://doi.org/10.1021/acs.jmedchem.3c01781) (2024 — J Med Chem; doi:10.1021/acs.jmedchem.3c01781; score 8.0)
+- [PROTACs Targeting BRM (SMARCA2) Afford Selective In Vivo Degradation over BRG1 (SMARCA4) and Are Active in BRG1 Mutant Xenograft Tumor Models.](https://doi.org/10.1021/acs.jmedchem.3c01781) (2024 — J Med Chem; doi:10.1021/acs.jmedchem.3c01781; score 8.0)
   - also: [ebi.ac.uk](https://www.ebi.ac.uk/chembl/document_report_card/CHEMBL5537166/)
 - [Application and challenges of nitrogen heterocycles in PROTAC linker.](https://doi.org/10.1016/j.ejmech.2024.116520) (2024 — Eur J Med Chem; doi:10.1016/j.ejmech.2024.116520; score 8.0)
   - also: [ebi.ac.uk](https://www.ebi.ac.uk/chembl/document_report_card/CHEMBL5584229/)
