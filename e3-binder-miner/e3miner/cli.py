@@ -41,6 +41,10 @@ def parse(argv):
                    help="drop results below this relevance score (0-10) from the outputs")
     p.add_argument("--no-compounds", action="store_true",
                    help="skip compound-level SMILES / property extraction (ChEMBL + BindingDB)")
+    p.add_argument("--role", choices=["any", "target", "not-handle"], default="any",
+                   help="filter by the ligase's role: 'target' keeps only hits where the "
+                        "ligase is the binder's target; 'not-handle' also drops handle/"
+                        "boilerplate-list hits but keeps unclear ones; 'any' keeps all (default)")
     p.add_argument("-o", "--out", help="output directory (default runs/<date>_<ligases>)")
     p.add_argument("--cache", default=str(Path.home() / ".cache" / "e3miner"),
                    help="HTTP cache directory ('' to disable)")
@@ -97,11 +101,19 @@ def main(argv=None):
               progress=prog, with_compounds=not a.no_compounds)
     recs, coverage, links, n_raw = res["records"], res["coverage"], res["links"], res["raw"]
     compounds = res["compounds"]
+    if a.role != "any":
+        drop = {"handle", "list"} if a.role == "not-handle" else {"handle", "list", "unclear"}
+        recs = [r for r in recs if r.role not in drop]
     meta = meta_for(ligs, srcs, cfg, n_raw)
     meta["n_compounds"] = len(compounds)
+    meta["role_filter"] = a.role
     kept = write_all(out, recs, coverage, links, meta, a.min_score, compounds=compounds)
 
-    print(f"\n{n_raw} raw hits -> {len(recs)} unique sources ({len(kept)} written)")
+    from collections import Counter
+    roles = Counter(r.role for r in res["records"])
+    print(f"\n{n_raw} raw hits -> {len(res['records'])} unique sources; "
+          f"roles: " + ", ".join(f"{k} {v}" for k, v in roles.most_common()))
+    print(f"{len(kept)} written" + (f" (role={a.role})" if a.role != "any" else ""))
     for (lk, kind), n in sorted(summary(kept).items()):
         print(f"  {lk:9s} {kind:30s} {n}")
     if compounds:

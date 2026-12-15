@@ -114,6 +114,44 @@ def test_report_with_compounds():
         assert "Compounds &amp; properties" in (out / "report.html").read_text()
 
 
+
+
+def test_role_classification():
+    from e3miner.role import classify, TARGET, HANDLE, LIST, UNCLEAR
+    from e3miner.models import ARTICLE, PATENT, STRUCTURE
+    vhl = resolve(["VHL"])[0]
+    trim = resolve(["TRIM21"])[0]
+    # target: a new VHL ligand
+    r = Record("Discovery of novel VHL ligands by fragment screening", "u", "europepmc", ARTICLE, "VHL")
+    assert classify(r, vhl)[0] == TARGET
+    # handle: VHL used to degrade BRD4
+    r = Record("Bifunctional PROTAC degraders of BRD4 using a VHL ligand", "u", "google_patents", PATENT, "VHL",
+               snippet="comprising a BRD4-binding moiety and an E3 ligase binding moiety (VHL ligand VH032)")
+    assert classify(r, vhl)[0] == HANDLE
+    # boilerplate list: TRIM21 only named in a generic enumeration
+    r = Record("Compounds for targeted protein degradation", "u", "google_patents", PATENT, "TRIM21",
+               snippet="The E3 ligase binding moiety may be selected from cereblon, VHL, MDM2, "
+                       "cIAP1, KEAP1, TRIM21, NEDD4 and DCAF15.")
+    assert classify(r, trim)[0] == LIST
+    # structured source is always target
+    r = Record("9GTE: TRIM21 PRY-SPRY bound to suramin", "u", "pdb", STRUCTURE, "TRIM21")
+    assert classify(r, trim)[0] == TARGET
+    # established handle used to degrade another named protein -> handle
+    for t in ["Novel VHL ligand-based PROTACs targeting JNK1: design and synthesis",
+              "Developing MYC Degraders Bearing the Von Hippel-Lindau Ligand",
+              "Selective Degradation of MLK3 by a Novel CEP1347-VHL-02 PROTAC"]:
+        assert classify(Record(t, "u", "google_patents", PATENT, "VHL"), vhl)[0] == HANDLE, t
+    # a genuine VHL ligand paper survives as target even amid PROTAC language
+    r = Record("Discovery of a Series of Covalent Ligands That Bind to Cys77 of VHL",
+               "u", "europepmc", ARTICLE, "VHL", snippet="covalent hit targeting VHL for protein degradation")
+    assert classify(r, vhl)[0] == TARGET
+    # emerging-E3 glue/ligand discovery stays target (title wins over body)
+    for t in ["Selective degradation of multimeric proteins by TRIM21-based molecular glue and PROTAC degrader",
+              "Elaboration of molecular glues that target TRIM21 into TRIMTACs",
+              "Crystallographic fragment screening reveals ligand hotspots in TRIM21"]:
+        assert classify(Record(t, "u", "europepmc", ARTICLE, "TRIM21"), trim)[0] == TARGET, t
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

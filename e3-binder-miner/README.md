@@ -74,6 +74,40 @@ over between runs, so repeat searches are quick.
 
 `sample_output/TRIM21_NEDD4_VHL/` holds a full run from 2026-12-15 (all 12 miners, `--max 500`): 7,053 raw hits became 5,009 unique sources, 1,205 of them scoring ≥6. Open `report.html` in a browser.
 
+## Is the ligase the *target*, or just a *handle*?
+
+A big source of noise, especially for VHL and CRBN: most hits that mention them
+are PROTACs that merely *use* the ligase as a recruiting handle to degrade some
+other protein, or patents that name it only in a boilerplate list of E3 ligases
+("the E3 ligase binding moiety may be selected from VHL, cereblon, MDM2, TRIM21,
+NEDD4 ..."). Neither is a binder *of* the ligase.
+
+Every document is therefore tagged with the ligase's **role**:
+
+| role | meaning | default |
+|---|---|---|
+| `target` | the ligase itself is bound / inhibited / co-crystallised, or a ligand/glue *for it* is being discovered | shown |
+| `unclear` | not enough signal either way | shown |
+| `handle` | the ligase is used to degrade another named target (a VHL-based PROTAC of BRD4) | **hidden** |
+| `list` | the ligase is named only in a generic enumeration of E3 ligases, not exemplified | **hidden** |
+
+The classifier is a transparent keyword heuristic over title + abstract/snippet
+(see `e3miner/role.py`); each tag carries a one-line reason (hover the chip, or
+the `role_reason` column in the CSV). Structured sources (ChEMBL, BindingDB, PDB)
+are always `target` — they only list a document when something was measured or
+solved against the ligase. Handle/list hits are kept in the data but demoted and
+hidden by default; the report's **role** dropdown reveals them, and `--role`
+controls it on the command line:
+
+```bash
+python -m e3miner -l VHL                      # all roles, handle+list hidden in the report
+python -m e3miner -l VHL --role target        # write only target-role hits
+python -m e3miner -l VHL --role not-handle    # drop handle+list, keep target+unclear
+```
+
+Because it is a heuristic, it is tuned to be cautious: genuinely ambiguous
+papers stay `unclear` (and visible) rather than being wrongly dropped.
+
 ## Compound-level triage (SMILES + properties)
 
 Alongside the document links, each run extracts the **individual binders** with a
@@ -128,6 +162,7 @@ python -m e3miner -l RNF213 --term mysterin --term RNF213 # any ligase not in th
 | `--extended-terms` | off | wider binder vocabulary |
 | `--min-score` | 0 | drop low-relevance hits from the outputs |
 | `--no-compounds` | off | skip SMILES / property extraction |
+| `--role` | any | `target` / `not-handle` to filter out handle & boilerplate-list hits |
 | `--cache DIR` | `~/.cache/e3miner` | HTTP cache (7 days); re-runs are fast |
 
 Ligases and synonyms live in `e3miner/ligases.py`. Ambiguous names are

@@ -38,6 +38,8 @@ class Record:
     extra: dict = field(default_factory=dict)
     score: float = 0.0
     found_by: list[str] = field(default_factory=list)
+    role: str = ""              # target / handle / unclear (set by role.annotate)
+    role_reason: str = ""
 
     def __post_init__(self):
         self.title = re.sub(r"\s+", " ", strip_tags(self.title or "")).strip()

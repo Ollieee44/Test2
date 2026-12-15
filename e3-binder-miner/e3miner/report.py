@@ -13,8 +13,9 @@ from pathlib import Path
 from .chem import PROP_KEYS
 from .models import Record
 
-CSV_FIELDS = ["ligase", "score", "kind", "date", "title", "url", "doi", "pmid",
-              "patent_number", "venue", "authors", "found_by", "extra_links", "snippet"]
+CSV_FIELDS = ["ligase", "role", "role_reason", "score", "kind", "date", "title", "url",
+              "doi", "pmid", "patent_number", "venue", "authors", "found_by", "extra_links",
+              "snippet"]
 CMPD_FIELDS = (["ligase", "smiles", "inchikey", "affinity_type", "affinity_nM", "pchembl",
                 "max_phase"] + PROP_KEYS + ["flags", "source", "chembl_id", "name",
                 "source_url", "doc_url"])
@@ -96,6 +97,7 @@ def _html(path, recs, coverage, links, meta, compounds=None):
     data = [{"l": r.ligase, "s": r.score, "k": r.kind, "d": (r.date or "")[:10],
              "t": r.title, "u": r.url, "doi": r.doi, "pmid": r.pmid, "pn": r.patent_number,
              "v": r.venue, "a": r.authors, "f": r.found_by, "x": r.extra_links,
+             "role": r.role or "", "rr": r.role_reason or "",
              "n": r.snippet[:600]} for r in recs]
     cmpd = []
     for c in (compounds or []):
@@ -159,6 +161,9 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 .fl{display:inline-block;background:var(--chip);border-radius:9px;padding:0 7px;font-size:11px;margin:1px 2px 0 0}
 .fl.bro5{background:#e9d8b0;color:#5c4813}.fl.frag{background:#bfe0c6;color:#124a24}.fl.ro5{background:#cfe0f0;color:#123a5c}
 @media (prefers-color-scheme:dark){.fl.bro5{background:#4a3a14;color:#f0dca8}.fl.frag{background:#1b3a24;color:#bfe8c8}.fl.ro5{background:#1b344c;color:#bcd8f0}}
+.ro{display:inline-block;border-radius:9px;padding:1px 7px;font-size:11px;font-weight:600;white-space:nowrap;cursor:help}
+.ro-t{background:#bfe0c6;color:#124a24}.ro-h{background:#eccaca;color:#6b1f1f}.ro-l{background:#e6e0cf;color:#5c5024}.ro-u{background:var(--chip);color:var(--mut)}
+@media (prefers-color-scheme:dark){.ro-t{background:#1b3a24;color:#bfe8c8}.ro-h{background:#4a1f1f;color:#f0c4c4}.ro-l{background:#3a3418;color:#e6dcae}}
 </style></head><body>
 <header><h1>E3 ligase binder sources</h1>
 <div class="mut" id="sub"></div>
@@ -169,15 +174,22 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 <div id="view-s">
 <div class="bar">
 <select id="fl"><option value="">All ligases</option></select>
+<select id="fr" title="Is the ligase the target of the chemistry, or just a handle / boilerplate mention?">
+<option value="keep">Target + unclear (default)</option>
+<option value="target">Target only</option>
+<option value="">Show all roles</option>
+<option value="handle">Handle only</option>
+<option value="list">Boilerplate list only</option>
+</select>
 <select id="fk"><option value="">All source types</option></select>
 <select id="fs"><option value="">All miners</option></select>
-<label class="mut">Min score <input id="fm" type="number" min="0" max="10" step="0.5" value="3" style="width:64px"></label>
+<label class="mut">Min score <input id="fm" type="number" min="0" max="10" step="0.5" value="0" style="width:64px"></label>
 <input id="fq" type="search" placeholder="Filter text (title, assignee, snippet)">
 <span class="mut" id="cnt"></span>
 <a id="dl" href="#" class="mut">Download filtered CSV</a>
 </div>
 <main><table><thead><tr>
-<th data-k="s">Score</th><th data-k="l">Ligase</th><th data-k="k">Type</th><th data-k="d">Date</th><th data-k="t">Source (link)</th><th data-k="v">Venue / assignee</th>
+<th data-k="s">Score</th><th data-k="role">Role</th><th data-k="l">Ligase</th><th data-k="k">Type</th><th data-k="d">Date</th><th data-k="t">Source (link)</th><th data-k="v">Venue / assignee</th>
 </tr></thead><tbody id="tb"></tbody></table></main>
 </div>
 
@@ -201,26 +213,31 @@ details{margin:6px 0 14px}summary{cursor:pointer;color:var(--mut)}
 const D=__DATA__,CMPD=__CMPD__,PROPKEYS=__PROPKEYS__,COV=__COV__,LINKS=__LINKS__,META=__META__;
 const $=s=>document.querySelector(s),esc=s=>(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let sortK="s",sortD=-1;
-$("#sub").textContent=`${D.length} unique sources · ${META.ligases.length} ligases · miners: ${META.sources.join(", ")} · generated ${META.generated}`+(META.since?` · since ${META.since}`:"");
+const rc={};for(const r of D)rc[r.role||"unclear"]=(rc[r.role||"unclear"]||0)+1;
+const rcs=["target","unclear","handle","list"].filter(k=>rc[k]).map(k=>`${rc[k]} ${k}`).join(" · ");
+$("#sub").innerHTML=`${D.length} unique sources · ${META.ligases.length} ligases · miners: ${esc(META.sources.join(", "))} · generated ${META.generated}`+(META.since?` · since ${META.since}`:"")+(rcs?`<br><span class="mut">role of the ligase in each: ${rcs} — default view hides <b>handle</b> (ligase used to degrade another target) and <b>list</b> (named only in a boilerplate E3 enumeration)</span>`:"");
 const uniq=k=>[...new Set(D.flatMap(r=>Array.isArray(r[k])?r[k]:[r[k]]))].sort();
 for(const [id,k] of [["#fl","l"],["#fk","k"],["#fs","f"]])for(const v of uniq(k))$(id).insertAdjacentHTML("beforeend",`<option>${esc(v)}</option>`);
 // coverage table
 const srcs=META.sources;let h=`<table class="cov"><tr><th>Ligase</th>${srcs.map(s=>`<th>${s}</th>`).join("")}<th>Browse</th></tr>`;
 for(const l of META.ligases){h+=`<tr><td>${esc(l)}</td>`+srcs.map(s=>{const v=(COV[l]||{})[s];return v===-1?`<td class="bad">error</td>`:`<td class="num">${v??""}</td>`}).join("")+`<td class="links">${Object.entries(LINKS[l]||{}).map(([k,u])=>`<a href="${esc(u)}" target="_blank" rel="noopener">${esc(k)}</a>`).join("")}</td></tr>`}
 $("#cov").innerHTML=h+"</table>";
+const ROLECLS={target:"ro-t",handle:"ro-h",list:"ro-l",unclear:"ro-u"};
+function roleOk(r){const v=$("#fr").value;if(v==="")return true;if(v==="keep")return r.role!=="handle"&&r.role!=="list";return (r.role||"unclear")===v||(v==="target"&&r.role==="target")}
 function rows(){const l=$("#fl").value,k=$("#fk").value,s=$("#fs").value,m=+$("#fm").value||0,q=$("#fq").value.toLowerCase();
- return D.filter(r=>(!l||r.l===l)&&(!k||r.k===k)&&(!s||r.f.includes(s))&&r.s>=m&&(!q||(r.t+" "+r.v+" "+r.n+" "+r.pn+" "+r.a).toLowerCase().includes(q)))
+ return D.filter(r=>(!l||r.l===l)&&roleOk(r)&&(!k||r.k===k)&&(!s||r.f.includes(s))&&r.s>=m&&(!q||(r.t+" "+r.v+" "+r.n+" "+r.pn+" "+r.a).toLowerCase().includes(q)))
  .sort((a,b)=>{const x=a[sortK],y=b[sortK];return (x>y?1:x<y?-1:0)*sortD||(b.d>a.d?1:-1)})}
 function render(){const R=rows();$("#cnt").textContent=`${R.length} shown`;
  $("#tb").innerHTML=R.slice(0,3000).map(r=>{const id=r.pn||(r.doi?"doi:"+r.doi:"")||(r.pmid?"PMID "+r.pmid:"");
  const xl=r.x.map(u=>{let h;try{h=new URL(u).hostname.replace(/^www\./,"")}catch(e){h="link"}return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(h)}</a>`}).join("");
- return `<tr><td class="num">${r.s}</td><td><span class="chip">${esc(r.l)}</span></td><td>${esc(r.k)}</td><td style="white-space:nowrap">${esc(r.d)}</td>
+ const ro=r.role?`<span class="ro ${ROLECLS[r.role]||""}" title="${esc(r.rr)}">${esc(r.role)}</span>`:"";
+ return `<tr><td class="num">${r.s}</td><td>${ro}</td><td><span class="chip">${esc(r.l)}</span></td><td>${esc(r.k)}</td><td style="white-space:nowrap">${esc(r.d)}</td>
  <td class="t"><a href="${esc(r.u)}" target="_blank" rel="noopener">${esc(r.t)||esc(r.u)}</a><div class="sn">${esc(id)} · via ${r.f.map(esc).join(", ")}</div>${r.n?`<div class="sn">${esc(r.n.slice(0,280))}${r.n.length>280?"…":""}</div>`:""}<div class="xl">${xl}</div></td>
- <td>${esc(r.v)}</td></tr>`}).join("")+(R.length>3000?`<tr><td colspan=6 class="mut">Showing first 3000 — narrow the filters or use results.csv.</td></tr>`:"")}
-document.querySelectorAll("th[data-k]").forEach(th=>th.onclick=()=>{const k=th.dataset.k;sortD=k===sortK?-sortD:(k==="s"||k==="d"?-1:1);sortK=k;render()});
-["#fl","#fk","#fs","#fm","#fq"].forEach(s=>$(s).addEventListener("input",render));
-$("#dl").onclick=e=>{e.preventDefault();const R=rows(),c=["ligase","score","type","date","title","url","id","venue"];
- const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;const csv=[c.join(",")].concat(R.map(r=>[r.l,r.s,r.k,r.d,r.t,r.u,r.pn||r.doi||r.pmid,r.v].map(q).join(","))).join("\n");
+ <td>${esc(r.v)}</td></tr>`}).join("")+(R.length>3000?`<tr><td colspan=7 class="mut">Showing first 3000 — narrow the filters or use results.csv.</td></tr>`:"")}
+document.querySelectorAll("#view-s th[data-k]").forEach(th=>th.onclick=()=>{const k=th.dataset.k;sortD=k===sortK?-sortD:(k==="s"||k==="d"?-1:1);sortK=k;render()});
+["#fl","#fr","#fk","#fs","#fm","#fq"].forEach(s=>$(s).addEventListener("input",render));
+$("#dl").onclick=e=>{e.preventDefault();const R=rows(),c=["ligase","role","role_reason","score","type","date","title","url","id","venue"];
+ const q=v=>`"${String(v??"").replace(/"/g,'""')}"`;const csv=[c.join(",")].concat(R.map(r=>[r.l,r.role,r.rr,r.s,r.k,r.d,r.t,r.u,r.pn||r.doi||r.pmid,r.v].map(q).join(","))).join("\n");
  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));a.download="e3_binder_sources.csv";a.click()};
 render();
 

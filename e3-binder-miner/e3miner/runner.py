@@ -84,6 +84,8 @@ def run(ligases: list[Ligase], source_names: list[str], cfg: Config,
                 progress(j, n_jobs, "compounds", cs[0].ligase if cs else "?", len(cs),
                          "; ".join(errs))
     merged = merge(records)
+    from . import role
+    role.annotate(merged, {l.key: l for l in ligases})
     links = {l.key: browse_links(l, cfg) for l in ligases}
     return {"records": merged, "coverage": coverage, "links": links,
             "raw": len(records), "compounds": compounds, "compound_errors": cmpd_errs}
