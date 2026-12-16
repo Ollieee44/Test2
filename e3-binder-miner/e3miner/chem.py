@@ -151,6 +151,126 @@ def recruiter_e3(smiles: str) -> str:
     return recruiter_detail(smiles)[0]
 
 
+# ---- ionization state (the axis CNS MPO needs but RDKit descriptors don't give) ----
+# A carboxylic acid / tetrazole / acyl-sulfonamide is anionic at pH 7.4; a basic
+# aliphatic amine is cationic. Ionization dominates passive BBB permeability and is
+# exactly what the 4-axis partial CNS MPO below cannot see, so it is reported
+# alongside the score rather than folded into it.
+_ACID_SMARTS = ["[CX3](=O)[OX2H1]", "[CX3](=O)[OX1-]",          # carboxylic acid / carboxylate
+                "c1[nH]nnn1", "c1n[nH]nn1",                      # tetrazole
+                "[SX4](=O)(=O)[NH1][CX3]=O"]                     # acyl sulfonamide
+_BASE_SMARTS = ["[NX3;H2,H1,H0;!$(NC=O);!$(N=*);!$(N-C=[!#6;!#1]);"
+                "!$(Nc);!$(NS(=O)=O);!$([N+]);!$(N-[OX1,OX2])]"]  # ionizable aliphatic amine
+_ION_PATS = None
+
+
+def _ion_pats():
+    global _ION_PATS
+    if _ION_PATS is None and HAVE_RDKIT:
+        _ION_PATS = ([Chem.MolFromSmarts(s) for s in _ACID_SMARTS],
+                     [Chem.MolFromSmarts(s) for s in _BASE_SMARTS])
+    return _ION_PATS
+
+
+def ionization(smiles: str) -> str:
+    """Predominant ionization at physiological pH from substructure:
+    'acid' (anionic), 'base' (cationic), 'zwitterion', 'neutral', or '' if
+    unknown / no RDKit. Coarse — it detects the presence of an ionizable group,
+    not a measured pKa."""
+    pats = _ion_pats()
+    if not pats or not smiles:
+        return ""
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return ""
+    acids, bases = pats
+    has_acid = any(a is not None and m.HasSubstructMatch(a) for a in acids)
+    has_base = any(b is not None and m.HasSubstructMatch(b) for b in bases)
+    if has_acid and has_base:
+        return "zwitterion"
+    if has_acid:
+        return "acid"
+    if has_base:
+        return "base"
+    return "neutral"
+
+
+def _ramp(x, good, bad):
+    """CNS MPO desirability ramp: 1.0 at the 'good' edge, 0.0 past 'bad', linear
+    between. Direction is inferred from which edge is larger."""
+    if x is None:
+        return None
+    if good < bad:                                      # lower is better
+        return 1.0 if x <= good else (0.0 if x >= bad else (bad - x) / (bad - good))
+    return 1.0 if x >= good else (0.0 if x <= bad else (x - bad) / (good - bad))
+
+
+def _tpsa_hump(t):
+    if t is None:
+        return None
+    if t <= 20 or t >= 120:
+        return 0.0
+    if 40 <= t <= 90:
+        return 1.0
+    return (t - 20) / 20.0 if t < 40 else (120 - t) / 30.0
+
+
+def cns_mpo(p: Props):
+    """Partial Pfizer CNS MPO (Wager et al., ACS Chem Neurosci 2016), 0-4.
+
+    Only 4 of the 6 axes are computable from structure here -- MW, cLogP, TPSA and
+    HBD. The other two (cLogD7.4 and most-basic pKa) need a pKa model we don't
+    have, so this is a 0-4 partial, NOT the usual 0-6 score; read it together with
+    the reported ionization state (an acid or basic amine is where the missing
+    axes bite). >=3.0 of 4 is encouraging."""
+    axes = [_ramp(p.mw, 360, 500), _ramp(p.logp, 3, 5),
+            _tpsa_hump(p.tpsa), _ramp(p.hbd, 0.5, 3.5)]
+    vals = [v for v in axes if v is not None]
+    return round(sum(vals), 2) if vals else None
+
+
+def cns_verdict(score, ion: str) -> str:
+    """One-word CNS-penetration potential from the partial MPO and ionization.
+    An anionic (acid/zwitterion) molecule is downgraded regardless of score: a
+    carboxylate at pH 7.4 is a core passive-permeability / efflux liability that
+    the 4 computable axes flatter."""
+    if score is None:
+        return ""
+    if ion in ("acid", "zwitterion"):
+        return "unlikely (anionic)"
+    if score >= 3.5:
+        return "promising"
+    if score >= 3.0:
+        return "borderline"
+    return "unlikely"
+
+
+def oral_verdict(p: Props) -> str:
+    """Coarse oral-absorption potential from Lipinski Ro5 + Veber. Degrader-sized
+    matter (MW > ~700) is called out as beyond-Ro5 rather than scored, since it
+    plays by different (often still orally dosed) rules."""
+    mw, logp, hbd, hba, rotb, tpsa = p.mw, p.logp, p.hbd, p.hba, p.rotb, p.tpsa
+    if mw is None or logp is None or hbd is None or hba is None:
+        return ""
+    if mw > 700:
+        return "beyond-Ro5 (degrader space)"
+    ro5v = (mw > 500) + (logp > 5) + (hbd > 5) + (hba > 10)
+    veber = (rotb is None or rotb <= 10) and (tpsa is None or tpsa <= 140)
+    if ro5v <= 1 and veber:
+        return "oral-friendly"
+    if ro5v <= 2:
+        return "oral-borderline"
+    return "oral-unlikely"
+
+
+def developability(p: Props, smiles: str = "") -> dict:
+    """Bundle the CNS / oral / ionization assessment for one compound."""
+    ion = ionization(smiles)
+    score = cns_mpo(p)
+    return {"ionization": ion, "cns_mpo": score,
+            "cns": cns_verdict(score, ion), "oral": oral_verdict(p)}
+
+
 def classify_compound(p: Props, smiles: str = "", assay_type: str = "", name: str = "") -> tuple[str, list[str]]:
     """Coarse modality class for a measured binder, plus notes.
 

@@ -576,6 +576,52 @@ def test_warhead_discovery_provisional():
     assert r.role == "handle" and "provisional auto-murcko" in r.role_reason
 
 
+def test_developability_cns_oral_ionization():
+    """CNS/oral/ionization assessment: a neutral small molecule scores well and is
+    CNS-promising; a carboxylic acid is flagged anionic and downgraded even when
+    its 4 computable axes look fine; a big flexible molecule is beyond-Ro5."""
+    from e3miner import chem
+    # neutral, small, low TPSA/HBD -> strong partial CNS MPO, promising + oral-friendly
+    p = chem.from_smiles("Cc1ccc(cc1)c1nnco1")           # small neutral heteroaromatic
+    dev = chem.developability(p, "Cc1ccc(cc1)c1nnco1")
+    assert dev["ionization"] == "neutral"
+    assert dev["cns_mpo"] >= 3.0 and dev["cns"] == "promising"
+    assert dev["oral"] == "oral-friendly"
+    # a carboxylic-acid degron mimic: numbers okay but anionic -> downgraded
+    acid = "O=C(O)CNC(=O)Cc1csc(-c2ccccc2)n1"
+    pa = chem.from_smiles(acid)
+    da = chem.developability(pa, acid)
+    assert da["ionization"] == "acid"
+    assert da["cns"] == "unlikely (anionic)"              # not promising, regardless of score
+    # a basic amine is cationic, not acidic
+    assert chem.ionization("C1CCNCC1") == "base"
+    # a big (>700 Da) molecule -> beyond Ro5, not scored as oral-friendly/unlikely
+    pb = chem.Props(mw=812.0, logp=4.0, hbd=3, hba=10, rotb=14, tpsa=160.0)
+    assert chem.oral_verdict(pb) == "beyond-Ro5 (degrader space)"
+
+
+def test_modality_flags_protac_warheads():
+    """modality_of distinguishes a standalone E3 ligand from a warhead carried in a
+    degrader (recruiter present + measured against another target) and a full
+    bifunctional."""
+    from e3miner.compounds import Compound, modality_of
+    standalone = Compound(ligase="VHL", smiles="x", source="chembl", source_url="",
+                          cls="ligand / binder")
+    assert modality_of(standalone) == "standalone E3 ligand"
+    warhead = Compound(ligase="VHL", smiles="x", source="chembl-warhead", source_url="",
+                       cls="ligand / binder", recruiter="VHL", target="BRD4")
+    assert modality_of(warhead) == "degrader warhead (vs POI)"
+    protac = Compound(ligase="VHL", smiles="x", source="chembl", source_url="",
+                      cls="PROTAC / bifunctional", recruiter="VHL", target="BRD4")
+    assert modality_of(protac) == "PROTAC / bifunctional"
+    ref = Compound(ligase="VHL", smiles="x", source="reference", source_url="",
+                   cls="ligand / binder", recruiter="VHL")
+    assert modality_of(ref) == "reference warhead"
+    patent = Compound(ligase="VHL", smiles="x", source="surechembl", source_url="",
+                      cls="ligand / binder", recruiter="VHL")
+    assert modality_of(patent) == "patent structure"
+
+
 def test_compound_bridge_from_discovery():
     """The discovered patent's warhead-bearing extracted structures are resolved
     to SMILES and emitted as compounds for the compound tab, flagged as having no

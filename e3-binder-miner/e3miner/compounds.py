@@ -45,6 +45,10 @@ class Compound:
     props: dict = field(default_factory=dict)
     flags: list[str] = field(default_factory=list)
     inchikey: str = ""
+    ionization: str = ""        # acid / base / zwitterion / neutral (predominant at pH 7.4)
+    cns_mpo: float | None = None  # partial Pfizer CNS MPO (0-4: MW, cLogP, TPSA, HBD)
+    cns: str = ""               # CNS-penetration potential verdict
+    oral: str = ""              # oral-absorption potential verdict
 
     def to_dict(self):
         d = asdict(self)
@@ -87,6 +91,7 @@ def _finish(ligase, smiles, source, source_url, doc_url, name, chembl_id,
     p = chem.from_smiles(smiles, fallback)
     assay = ASSAY_LABEL.get(assay_code, "") if assay_code else ""
     cls, notes = chem.classify_compound(p, smiles, assay_code, name)
+    dev = chem.developability(p, smiles)
     return Compound(
         ligase=ligase, smiles=smiles, source=source, source_url=source_url,
         doc_url=doc_url, name=name or "", chembl_id=chembl_id or "",
@@ -95,7 +100,37 @@ def _finish(ligase, smiles, source, source_url, doc_url, name, chembl_id,
         recruiter=chem.recruiter_e3(smiles),
         max_phase=str(max_phase) if max_phase not in (None, "") else "",
         props=p.as_dict(), flags=p.flags, inchikey=p.inchikey or (fallback or {}).get("inchikey", ""),
+        ionization=dev["ionization"], cns_mpo=dev["cns_mpo"], cns=dev["cns"], oral=dev["oral"],
     )
+
+
+def modality_of(c: "Compound") -> str:
+    """How this compound relates to E3 recruitment, for the compound tab's flag:
+
+      'PROTAC / bifunctional'       a full two-headed degrader (large, flexible)
+      'degrader warhead (vs POI)'   carries the recruiter warhead and was measured
+                                    against another protein -- i.e. a warhead taken
+                                    from a degrader/PROTAC programme, not a de-novo
+                                    E3 ligand
+      'patent structure'           a SureChEMBL-extracted structure (no assay data)
+      'reference warhead'          a curated anchor (VH032, pomalidomide, ...)
+      'fragment'                   a rule-of-3 fragment
+      'standalone E3 ligand'       a conventional ligand of the E3 itself
+    """
+    cls = (c.cls or "").lower()
+    if "protac" in cls or "bifunctional" in cls or "large" in cls:
+        return "PROTAC / bifunctional"
+    if c.source == "reference":
+        return "reference warhead"
+    if c.recruiter and c.target:
+        return "degrader warhead (vs POI)"
+    if (c.source or "").startswith("surechembl"):
+        return "patent structure"
+    if "fragment" in cls:
+        return "fragment"
+    if c.target:
+        return "ligand (vs other target)"
+    return "standalone E3 ligand"
 
 
 def from_chembl(http, lig: Ligase, max_compounds: int):
