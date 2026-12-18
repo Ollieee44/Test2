@@ -767,6 +767,103 @@ def test_warhead_discovery_classify_and_scan():
     assert any("WO2026215237A1" in u for u in http.calls)
 
 
+class _FakePatentHttp:
+    """Fake layer for patent_scan: json() serves SureChEMBL get_patent/{ucid};
+    text() serves the Google-Patents fallback page."""
+
+    def __init__(self, patents=None, pages=None):
+        self.patents = patents or {}      # {ucid: get_patent dict or Exception}
+        self.pages = pages or {}          # {publication_number: html/text}
+        self.json_calls, self.text_calls = [], []
+
+    def json(self, url, params=None, method="GET", json_body=None, **k):
+        self.json_calls.append(url)
+        for uc, doc in self.patents.items():
+            if url.endswith("/get_patent/" + uc):
+                if isinstance(doc, Exception):
+                    raise doc
+                return doc
+        return {}
+
+    def text(self, url, params=None, method="GET", **k):
+        self.text_calls.append(url)
+        for pn, html in self.pages.items():
+            if pn in url:
+                return html
+        return ""
+
+
+# A SureChEMBL get_patent payload shaped like the real one (title as a list of
+# language entries; the VHL + CRBN warheads named only in the description).
+_STAT6_PATENT_DOC = {
+    "title": [{"language": "FR", "text": "DERIVE HETEROCYCLIQUE"},
+              {"language": "EN", "text": "HETEROCYCLIC DERIVATIVE AND USE THEREOF"}],
+    "abstract_text": "Compounds useful as degraders.",
+    "description": ("The invention relates to bifunctional degraders. In certain "
+                    "embodiments the E3 ligase binding moiety is a "
+                    "(2S,4R)-4-hydroxypyrrolidine-2-carboxamide bearing a "
+                    "4-methylthiazole cap, or a 2,6-dioxopiperidine (glutarimide) "
+                    "cereblon binder, optionally an isoindolinone."),
+    "claims": "1. A compound of formula (I).",
+    "parties": [{"party_type": "applicant", "name": "ALMIRALL SA"}],
+    "published_date": "2026-10-29",
+}
+
+
+def test_patent_scan_flags_vhl_crbn():
+    """patent_scan.analyze pulls the full SureChEMBL text and flags the VHL and
+    CRBN warheads named only in the description, with metadata."""
+    from e3miner import patent_scan
+    http = _FakePatentHttp(patents={"WO-2026215237-A1": _STAT6_PATENT_DOC})
+    r = patent_scan.analyze(http, "WO2026215237A1")
+    assert r["flagged"] is True
+    assert r["e3"] == ["CRBN", "VHL"]
+    assert r["text_source"] == "surechembl"
+    assert r["title"] == "HETEROCYCLIC DERIVATIVE AND USE THEREOF"   # English preferred
+    assert r["assignee"] == "ALMIRALL SA" and r["date"] == "2026-10-29"
+    labels = {(s["e3"], s["primary"]) for s in r["signatures"]}
+    assert ("VHL", True) in labels and ("CRBN", True) in labels
+    assert not http.text_calls                                       # no Google fallback needed
+
+
+def test_patent_scan_negative_no_warhead():
+    """A patent whose text names no recruiter warhead is not flagged."""
+    from e3miner import patent_scan
+    doc = {"title": [{"language": "EN", "text": "A kinase inhibitor"}],
+           "description": "A pyrazole carboxamide kinase inhibitor for oncology.",
+           "claims": "1. A compound.", "published_date": "2024-01-01"}
+    http = _FakePatentHttp(patents={"WO-2024000001-A1": doc})
+    r = patent_scan.analyze(http, "WO2024000001A1")
+    assert r["flagged"] is False and r["e3"] == [] and r["text_source"] == "surechembl"
+
+
+def test_patent_scan_google_fallback():
+    """When SureChEMBL yields no text, the Google-Patents page is used instead."""
+    from e3miner import patent_scan
+    http = _FakePatentHttp(
+        patents={"WO-2030000000-A1": {}},     # empty get_patent -> no text
+        pages={"WO2030000000A1": "<section itemprop=\"description\">a glutarimide "
+               "cereblon degrader</section>"})
+    r = patent_scan.analyze(http, "WO2030000000A1")
+    assert r["text_source"] == "google_patents"
+    assert r["flagged"] is True and r["e3"] == ["CRBN"]
+    assert http.text_calls                                           # fallback was used
+
+
+def test_patent_scan_flatten_and_analyze_many():
+    from e3miner import patent_scan
+    assert patent_scan._flat([{"text": "a"}, {"text": "b"}]) == "a b"
+    assert patent_scan._flat(None) == ""
+    http = _FakePatentHttp(patents={"WO-2026215237-A1": _STAT6_PATENT_DOC})
+    seen = []
+    out = patent_scan.analyze_many(http, ["WO2026215237A1"],
+                                   progress=lambda *a: seen.append(a))
+    assert len(out) == 1 and out[0]["e3"] == ["CRBN", "VHL"]
+    assert seen and seen[0][3] == "WO2026215237A1"
+    md = patent_scan.to_markdown(out)
+    assert "WO2026215237A1" in md and "VHL" in md and "CRBN" in md
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -228,6 +228,47 @@ Create `e3miner/sources/<name>.py` with `NAME`, `DESCRIPTION`, `DEFAULT` and
 `e3miner/sources/__init__.py`. The shared `Http` client handles throttling,
 retries and caching.
 
+## Scan a specific patent for its E3 warhead
+
+`python -m e3miner.patent_scan` answers the inverse question to the miner: given
+one or more **patent publication numbers**, which E3-ligase recruiter warhead(s)
+does each one actually disclose? This is the step that confirms a degrader patent
+which never names the ligase in a searchable field — its title, abstract and
+claims are about the *target*, and the VHL/CRBN warhead lives only in the
+description and examples.
+
+```bash
+python -m e3miner.patent_scan WO2026215237A1                 # the Almirall STAT6 degrader
+python -m e3miner.patent_scan WO2026215237A1 US10787443B2    # several at once
+python -m e3miner.patent_scan WO2026215237A1 -o runs/scan    # also write patents.json + summary.md
+```
+
+```
+⚠ WO2026215237A1   warhead E3: CRBN/VHL   [surechembl, 2959991 chars]  HETEROCYCLIC DERIVATIVE AND USE THEREOF
+       - CRBN: glutarimide / 2,6-dioxopiperidine (primary)
+       - VHL:  hydroxyproline / 4-hydroxypyrrolidine core (primary)
+```
+
+**How it works.** It fetches the patent's *full text* — primarily from SureChEMBL's
+`get_patent` API (the complete description, where the warhead sits), falling back
+to the Google Patents page — then runs the OCR/obfuscation-tolerant warhead
+name-fragment scanner (`warhead_scan`). A warhead is a conserved pharmacophore
+that leaves a short, conserved name fragment (`hydroxypyrrolidin`,
+`dioxopiperidin`, `isoindolin`, …), and short fragments survive the character-level
+garbling that defeats whole-name reconstruction. No structure reconstruction and no
+RDKit are needed, so it is cheap and deterministic.
+
+Every hit is a **flag for manual verification**, not a structural verdict — the
+scanner is deliberately tuned not to miss an important VHL/CRBN patent, so it
+tolerates some false positives. A *primary* signature (the E3-contact core or a
+named ligand) is strong on its own; a *corroborating* one only supports it. It
+covers VHL, CRBN, MDM2 and IAP warheads today; absence of a flag means none of
+those name-signatures were found, not that the patent is warhead-free.
+
+Run it on GitHub with no install: Actions tab → **Patent warhead scan** → *Run
+workflow*, type the patent numbers, and read the table in the run summary (or
+download the `patent-warhead-scan` artifact).
+
 ## Patent chemistry via SureChEMBL
 
 Every patent hit carries a link to its **SureChEMBL** page (EBI), which lists the
