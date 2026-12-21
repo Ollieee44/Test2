@@ -44,6 +44,7 @@ SureChEMBL text of WO2026215237A1), and the mass check is the trust gate.
 from __future__ import annotations
 
 import logging
+import re
 
 from .surechembl import ucid
 from .warhead_scan import scan_document
@@ -145,10 +146,37 @@ def fetch_patent_text(http, patent_number: str):
     return "", meta
 
 
-def analyze(http, patent_number: str, reconstruct: bool = False) -> dict:
+def _merge_table_activity(reconstruction: dict, tables: dict) -> int:
+    """Fill each reconstructed structure's activity from the PDF activity table,
+    keyed by EXAMPLE number, where the text carried none. Returns how many rows
+    gained an activity reading from the table."""
+    from . import patent_tables
+    by_ex = tables.get("by_example") or {}
+    n = 0
+    for row in reconstruction.get("results", []):
+        m = re.search(r"(\d+)", row.get("example", ""))
+        if not m:
+            continue
+        trow = by_ex.get(int(m.group(1)))
+        if not trow:
+            continue
+        label = patent_tables.activity_label(trow)
+        row["activity_category"] = trow.get("category", "")
+        if label and not row.get("activity_str"):
+            row["activity_str"] = label
+            row["activity_source"] = "table"
+            n += 1
+    return n
+
+
+def analyze(http, patent_number: str, reconstruct: bool = False,
+            pdf: str | None = None, table_crop_dir: str | None = None) -> dict:
     """Scan one patent; return a flat result dict (see module docstring). With
     ``reconstruct=True`` also attempt to reconstruct the EXAMPLE structures from
-    the same full text (optional, needs OPSIN+RDKit) under key ``reconstruction``."""
+    the same full text (optional, needs OPSIN+RDKit) under key ``reconstruction``.
+    With ``pdf`` set, additionally extract the per-example biological-activity
+    table from that PDF (key ``tables``) and merge its readings onto the
+    reconstructed structures by example number."""
     text, meta = fetch_patent_text(http, patent_number)
     if not text:
         return {**meta, "flagged": False, "e3": [], "signatures": [],
@@ -172,14 +200,37 @@ def analyze(http, patent_number: str, reconstruct: bool = False) -> dict:
                                      "total": 0, "parsed": 0, "mass_checkable": 0,
                                      "mass_verified": 0, "with_activity": 0,
                                      "results": []}
+    if pdf:
+        # best-effort PDF activity-table layer; never let it fail the base scan
+        try:
+            from . import patent_tables
+            tbl = patent_tables.extract_tables(pdf, out_dir=table_crop_dir)
+            out["tables"] = tbl
+            rc = out.get("reconstruction")
+            if tbl.get("available") and rc and rc.get("results"):
+                rc["with_table_activity"] = _merge_table_activity(rc, tbl)
+        except Exception as e:                          # noqa: BLE001
+            log.warning("table extraction failed for %s: %s", patent_number, e)
+            out["tables"] = {"available": False,
+                             "reason": f"{type(e).__name__}: {e}"[:200],
+                             "rows": [], "by_example": {}, "images": []}
     return out
 
 
-def analyze_many(http, patent_numbers, progress=None, reconstruct: bool = False) -> list[dict]:
+def analyze_many(http, patent_numbers, progress=None, reconstruct: bool = False,
+                 pdfs: dict | None = None, out_dir=None) -> list[dict]:
+    pdfs = pdfs or {}
     out = []
     for i, pn in enumerate(patent_numbers):
+        pdf = pdfs.get(pn)
+        crop_dir = None
+        if pdf and out_dir:
+            from pathlib import Path
+            safe = re.sub(r"[^A-Za-z0-9]+", "", pn) or "patent"
+            crop_dir = str(Path(out_dir) / f"tables_{safe}")
         try:
-            r = analyze(http, pn, reconstruct=reconstruct)
+            r = analyze(http, pn, reconstruct=reconstruct, pdf=pdf,
+                        table_crop_dir=crop_dir)
         except Exception as e:                          # noqa: BLE001
             r = {"patent": pn, "error": f"{type(e).__name__}: {e}"[:200],
                  "flagged": False, "e3": [], "signatures": []}
@@ -223,6 +274,30 @@ def to_markdown(results: list[dict]) -> str:
     return "\n".join(out)
 
 
+def _pt_markdown(pt_module, patent: str, tbl: dict) -> str:
+    """Markdown block summarising a PDF activity table for the job summary."""
+    from collections import Counter
+    rows = tbl.get("rows", [])
+    out = [f"### Biological activity table — `{patent}`", "",
+           f"Source: **{tbl.get('source', '?')}** · pages "
+           f"{', '.join(str(p) for p in (tbl.get('pages') or [])) or '—'} · "
+           f"**{len(rows)}** examples scored."]
+    legend = tbl.get("legend") or {}
+    if legend:
+        out.append("")
+        cnt = Counter(r.get("category") for r in rows if r.get("category"))
+        out += ["| Grade | Definition | Count |", "|---|---|---|"]
+        for g in sorted(legend):
+            out.append(f"| {g} | {legend[g].get('desc', '')} | {cnt.get(g, 0)} |")
+    out += ["", "| Example | Activity |", "|---|---|"]
+    for r in rows[:12]:
+        out.append(f"| {r['example']} | {pt_module.activity_label(r) or '—'} |")
+    if len(rows) > 12:
+        out.append(f"| … | ({len(rows) - 12} more) |")
+    out.append("")
+    return "\n".join(out)
+
+
 def _print_console(results: list[dict]) -> None:
     for r in results:
         if r.get("error"):
@@ -240,9 +315,19 @@ def _print_console(results: list[dict]) -> None:
             if not rc.get("available"):
                 print(f"       reconstruction: not run ({rc.get('reason', 'unavailable')})")
             else:
+                extra = (f", +{rc['with_table_activity']} activity from table"
+                         if rc.get("with_table_activity") else "")
                 print(f"       reconstruction: {rc['total']} examples, "
                       f"reconstructed {rc['parsed']}, mass-verified "
-                      f"{rc['mass_verified']}/{rc['mass_checkable']}")
+                      f"{rc['mass_verified']}/{rc['mass_checkable']}{extra}")
+        tbl = r.get("tables")
+        if tbl is not None:
+            if not tbl.get("available") or not tbl.get("rows"):
+                print(f"       activity table: none ({tbl.get('reason', 'unavailable')})")
+            else:
+                print(f"       activity table: {len(tbl['rows'])} examples "
+                      f"[{tbl.get('source')}], {len(tbl.get('images') or [])} image(s)"
+                      + (f", legend {'/'.join(sorted(tbl['legend']))}" if tbl.get("legend") else ""))
 
 
 def main(argv=None) -> int:
@@ -267,6 +352,12 @@ def main(argv=None) -> int:
                    help="also reconstruct EXAMPLE structures from their names and "
                         "mass-verify them (optional; needs py2opsin + rdkit, "
                         "and OPSIN needs Java)")
+    p.add_argument("--pdf", action="append", default=[], metavar="PATH",
+                   help="path to a patent PDF to extract the per-example "
+                        "biological-activity table from (repeatable; needs pymupdf, "
+                        "+ tesseract only for scanned/raster tables). With a single "
+                        "patent it is paired directly; otherwise paired by the "
+                        "patent number appearing in the filename.")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args(argv)
 
@@ -276,10 +367,29 @@ def main(argv=None) -> int:
     pats = [tok for raw in a.patents for tok in raw.replace(",", " ").split() if tok]
     http = Http(cache_dir=a.cache)
 
+    # pair each --pdf to a patent: single patent + single pdf -> direct; else by
+    # the patent number (digits) appearing in the filename.
+    pdfs: dict[str, str] = {}
+    if a.pdf:
+        if len(pats) == 1 and len(a.pdf) == 1:
+            pdfs[pats[0]] = a.pdf[0]
+        else:
+            for path in a.pdf:
+                base = re.sub(r"[^A-Za-z0-9]+", "", Path(path).name).upper()
+                for pn in pats:
+                    key = re.sub(r"[^A-Za-z0-9]+", "", pn).upper()
+                    digits = re.sub(r"\D", "", pn)
+                    if key in base or (len(digits) >= 6 and digits in base):
+                        pdfs[pn] = path
+                        break
+                else:
+                    print(f"  (--pdf {path}: no patent number matched; ignored)")
+
     def prog(i, n, stage, pn, c, err):
         print(f"[{i}/{n}] {pn} -> {c} E3{' ('+err+')' if err else ''}", flush=True)
 
-    results = analyze_many(http, pats, progress=prog, reconstruct=a.reconstruct)
+    results = analyze_many(http, pats, progress=prog, reconstruct=a.reconstruct,
+                           pdfs=pdfs, out_dir=a.out)
     print()
     _print_console(results)
 
@@ -316,6 +426,27 @@ def main(argv=None) -> int:
                     print(f"wrote {out / fname} ({n} structures)")
                 except Exception as e:                      # noqa: BLE001
                     print(f"  ({label} not written: {type(e).__name__}: {e})")
+        # PDF activity tables: one CSV per patent (all examples), plus a summary
+        import csv as _csv2
+        from . import patent_tables as _pt
+        tbl_md = []
+        for r in results:
+            tbl = r.get("tables")
+            if not tbl or not tbl.get("rows"):
+                continue
+            pn = re.sub(r"[^A-Za-z0-9]+", "", r.get("patent", "")) or "patent"
+            keys = ["example", "category", "dc50_nM", "dmax_pct", "DC50", "IC50",
+                    "EC50", "Dmax", "desc", "page"]
+            present = [k for k in keys if any(k in row for row in tbl["rows"])]
+            with (out / f"activity_{pn}.csv").open("w", newline="", encoding="utf-8") as fh:
+                w = _csv2.DictWriter(fh, fieldnames=present, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(tbl["rows"])
+            print(f"wrote {out / f'activity_{pn}.csv'} ({len(tbl['rows'])} examples, "
+                  f"{tbl.get('source')}, {len(tbl.get('images') or [])} table image(s))")
+            tbl_md.append(_pt_markdown(_pt, r.get("patent", ""), tbl))
+        if tbl_md:
+            summary_md += "\n\n" + "\n".join(tbl_md)
         (out / "summary.md").write_text(summary_md, encoding="utf-8")
         print(f"\nwrote {out / 'patents.json'} and {out / 'summary.md'}")
     return 0

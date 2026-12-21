@@ -333,6 +333,38 @@ about one example in six, and in that run **every** reconstruction that had a
 checkable mass matched it (no false structures). A cleaner full-text source would
 recover more.
 
+### Biological-activity table from the PDF (`--pdf`)
+
+Degrader patents usually publish their per-example potency as a **table** that the
+plain-text feeds drop (it is a page image, or the layout is lost when the PDF is
+linearised). Point `--pdf` at the patent's PDF and `patent_tables.py` reads that
+table straight from the document:
+
+```bash
+python -m e3miner.patent_scan WO2026215237A1 --pdf WO2026215237A1.pdf --reconstruct -o runs/scan
+```
+
+It locates the activity-table pages, then extracts them **vector-first**
+(`pymupdf.find_tables()`, exact, no OCR) and falls back to **Tesseract OCR** on a
+rendered image only when a page has no text layer (scanned/raster). Both activity
+shapes are handled: **numeric** columns (`Example | DC50 (nM) | Dmax (%)`) are
+parsed from the header; a **categorical** grade (`A`/`B`/`C`/`D`) is decoded using
+the patent's own legend (e.g. *"A = DC50 < 50 nM and Dmax > 90%"*) into its
+DC50/Dmax range. Each table region is also **cropped to a PNG** ("the table as an
+image"). Readings are keyed by EXAMPLE number and **merged onto the reconstructed
+structures**, so the grade/value flows into the CSV/SDF/xlsx/HTML alongside each
+structure (inline text readings are never overwritten). Outputs:
+`activity_<patent>.csv` (every scored example), `tables_<patent>/table_p*.png`
+(cropped images), and a legend + sample in `summary.md`.
+
+Needs `pymupdf`; Tesseract (`pytesseract` + the `tesseract` binary) is needed only
+for the OCR fallback. Like reconstruction this is best-effort and isolated — a
+missing dependency or an unreadable PDF reports itself and never fails the base
+scan. **Honest limit:** a patent that only publishes *binned* activity (as the
+STAT6 patent does — 421 examples graded A–D, no numeric values) yields the grade
+and its decoded range, which is the most the document contains; there is no exact
+`DC50 = x nM` to recover.
+
 ## Patent chemistry via SureChEMBL
 
 Every patent hit carries a link to its **SureChEMBL** page (EBI), which lists the

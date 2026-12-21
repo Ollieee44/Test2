@@ -1,0 +1,278 @@
+"""Extract the biological-activity TABLE from a patent PDF.
+
+Degrader patents commonly publish per-example potency as a *table* that the
+plain-text feeds (SureChEMBL / Google Patents) drop -- either because it is a
+page image, or because the tabular layout is lost in linearised text. This module
+reads the table straight from the PDF and returns structured activity rows, keyed
+by EXAMPLE number so they can be merged onto the reconstructed structures.
+
+Two tactics, tried per candidate page:
+
+  1. VECTOR -- ``pymupdf`` ``page.find_tables()`` (and a reading-order text
+     fallback). Exact, no OCR, for born-digital PDFs. The STAT6-VHL patent's
+     "Table 1" is read this way.
+  2. OCR -- when a page carries no usable text layer (scanned/raster), render the
+     table region to an image and run Tesseract over it. Needs ``pytesseract``
+     (+ the ``tesseract`` binary); skipped with a note when unavailable.
+
+Activity comes in two shapes, both handled:
+
+  * NUMERIC  -- columns like ``Example | DC50 (nM) | Dmax (%)``; values parsed
+    from the header.
+  * CATEGORICAL -- an ``A/B/C/D`` grade per example with a per-patent legend
+    ("A = Compounds with DC50 < 50 nM and Dmax > 90%", ...). The legend is parsed
+    from the page and each grade is decoded to its DC50/Dmax range. The patent
+    publishes only the bin, so the bin + range is the most that exists to recover.
+
+Each detected table region is also cropped to a PNG ("the table as an image")
+when an output directory is given.
+
+Everything here is optional: it needs ``pymupdf`` for any PDF work and Tesseract
+only for the OCR fallback. ``extract_tables`` reports itself unavailable (rather
+than raising) when a dependency is missing, so the base scan is never affected.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+
+log = logging.getLogger("e3miner.patent_tables")
+
+_METRICS = ("DC50", "IC50", "EC50", "Dmax", "Kd", "Ki", "pIC50")
+_GRADES = ("A", "B", "C", "D", "E")
+
+# a legend line:  "A = Compounds with DCso < 50 nM and Dmax > 90%"
+# ("DCso"/"DC50" subscript tolerated; metric/relation/value/unit captured loosely)
+_LEGEND_LINE = re.compile(
+    r"^\s*(?P<grade>[A-E])\s*[=:]\s*(?P<desc>.*(?:nM|\u00b5M|uM|%).*)$", re.I)
+_RANGE = re.compile(
+    r"(?P<metric>DC\s?50|DCso|IC\s?50|EC\s?50|Dmax|Kd|Ki)\s*"
+    r"(?P<rel>[<>\u2264\u2265~=]|\bof\b)?\s*(?P<val>\d+(?:\.\d+)?)\s*"
+    r"(?P<unit>nM|\u00b5M|\u03bcM|uM|pM|mM|%)", re.I)
+
+
+def pymupdf_available() -> bool:
+    try:
+        import pymupdf  # noqa: F401
+        return True
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+def ocr_available() -> bool:
+    try:
+        import pytesseract
+        pytesseract.get_tesseract_version()
+        return True
+    except Exception:                                   # noqa: BLE001
+        return False
+
+
+def _norm_metric(s: str) -> str:
+    s = re.sub(r"\s+", "", s).upper().replace("DCSO", "DC50")
+    return {"DC50": "DC50", "IC50": "IC50", "EC50": "EC50", "DMAX": "Dmax",
+            "KD": "Kd", "KI": "Ki", "PIC50": "pIC50"}.get(s, s)
+
+
+def parse_legend(text: str) -> dict[str, dict]:
+    """Parse an ``A/B/C/D`` grade legend into ``{grade: {desc, dc50_nM, dmax_pct,
+    ...}}``. Returns {} when the page carries no such legend."""
+    legend: dict[str, dict] = {}
+    for line in text.splitlines():
+        m = _LEGEND_LINE.match(line.strip())
+        if not m:
+            continue
+        desc = re.sub(r"\s+", " ", m.group("desc")).strip()
+        entry = {"desc": desc}
+        for r in _RANGE.finditer(desc):
+            metric = _norm_metric(r.group("metric"))
+            rel = (r.group("rel") or "").replace("of", "").strip() or "="
+            key = {"DC50": "dc50_nM", "Dmax": "dmax_pct", "IC50": "ic50_nM",
+                   "EC50": "ec50_nM"}.get(metric)
+            if key:
+                entry[key] = f"{rel}{r.group('val')}"
+        legend[m.group("grade").upper()] = entry
+    return legend
+
+
+def _table_page_indices(doc) -> list[int]:
+    """Pages that look like an activity table: a cluster of grades or numeric
+    potency values alongside example numbers."""
+    out = []
+    for i in range(doc.page_count):
+        t = doc[i].get_text()
+        grades = len(re.findall(r"(?m)^[A-E]$", t))
+        nums = len(re.findall(r"(?m)^\d{1,3}$", t))
+        vals = len(re.findall(r"\d+(?:\.\d+)?\s*(?:nM|\u00b5M|uM|pM)", t))
+        metric = re.search(r"DC\s?50|DCso|IC\s?50|Dmax", t, re.I)
+        if (grades >= 5 and nums >= 5) or (vals >= 4 and metric):
+            out.append(i)
+    return out
+
+
+def _rows_from_page(page, legend: dict) -> list[dict]:
+    """Return activity rows from one page. Vector first, text fallback."""
+    rows: list[dict] = []
+
+    def emit(ex, cat=None, numeric=None):
+        if ex is None:
+            return
+        row = {"example": int(ex)}
+        if cat and cat.upper() in (legend or {}):
+            row["category"] = cat.upper()
+            row.update({k: v for k, v in legend[cat.upper()].items()})
+        elif cat and cat.upper() in _GRADES:
+            row["category"] = cat.upper()
+        if numeric:
+            row.update(numeric)
+        if "category" in row or numeric:
+            rows.append(row)
+
+    tf = page.find_tables()
+    for tb in tf.tables:
+        data = tb.extract()
+        header = [(_norm_metric(c) if c else "") for c in (data[0] if data else [])]
+        metric_cols = {j: header[j] for j in range(len(header))
+                       if header[j] in _METRICS}
+        for r in (data[1:] if metric_cols else data):
+            cells = [(c or "").strip() for c in r]
+            nonempty = [c for c in cells if c]
+            if not nonempty or not cells[0].strip().isdigit():
+                continue
+            ex = cells[0].strip()
+            if metric_cols:
+                num = {}
+                for j, met in metric_cols.items():
+                    if j < len(cells) and cells[j]:
+                        num[met] = cells[j]
+                emit(ex, numeric=num or None)
+            elif len(nonempty) >= 2 and nonempty[1].upper() in _GRADES:
+                emit(ex, cat=nonempty[1])
+    if rows:
+        return rows
+
+    # fallback: interleave bare number lines with the grade lines (reading order)
+    lines = [ln.strip() for ln in page.get_text().splitlines() if ln.strip()]
+    nums = [ln for ln in lines if re.fullmatch(r"\d{1,3}", ln)]
+    cats = [ln for ln in lines if ln in _GRADES]
+    if len(nums) >= 5 and abs(len(nums) - len(cats)) <= 2:
+        for n, c in zip(nums, cats):
+            emit(n, cat=c)
+    return rows
+
+
+def _ocr_rows(page, legend: dict):
+    """OCR fallback for a raster table page. Returns (rows, note)."""
+    try:
+        import io
+
+        import pymupdf  # noqa: F401
+        import pytesseract
+        from PIL import Image
+    except Exception as e:                              # noqa: BLE001
+        return [], f"OCR unavailable: {e}"
+    pix = page.get_pixmap(dpi=300)
+    img = Image.open(io.BytesIO(pix.tobytes("png")))
+    text = pytesseract.image_to_string(img)
+    rows, lines = [], [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for ln in lines:                                    # "123  B" or "123 500 92"
+        m = re.match(r"^(\d{1,3})\s+([A-E])\b", ln)
+        if m and (not legend or m.group(2) in legend):
+            r = {"example": int(m.group(1)), "category": m.group(2)}
+            r.update(legend.get(m.group(2), {}))
+            rows.append(r)
+    return rows, ("ocr" if rows else "ocr: no rows parsed")
+
+
+def extract_tables(pdf_path: str, out_dir=None, crop: bool = True) -> dict:
+    """Extract per-example activity from a patent PDF.
+
+    Returns a dict::
+
+        {available, reason?, source, pages, legend, rows, by_example, images}
+
+    ``by_example`` maps ``int -> row`` for a direct join onto reconstructed
+    structures. ``images`` lists cropped table-region PNGs (when ``out_dir`` and
+    ``crop``). Never raises for a missing optional dependency -- it reports
+    ``available: False`` instead."""
+    result = {"available": False, "source": None, "pages": [], "legend": {},
+              "rows": [], "by_example": {}, "images": []}
+    if not pymupdf_available():
+        result["reason"] = "pymupdf not installed (pip install pymupdf)"
+        return result
+    import pymupdf
+    try:
+        doc = pymupdf.open(pdf_path)
+    except Exception as e:                              # noqa: BLE001
+        result["reason"] = f"could not open PDF: {type(e).__name__}: {e}"[:160]
+        return result
+
+    pages = _table_page_indices(doc)
+    if not pages:
+        result.update(available=True, reason="no activity table located")
+        return result
+
+    # legend: scan the candidate pages and the one just before (legends often
+    # sit at the top of the first table page or its lead-in page).
+    legend: dict = {}
+    for i in {max(0, pages[0] - 1), *pages}:
+        legend.update(parse_legend(doc[i].get_text()))
+
+    rows, seen, source, used_pages = [], set(), "vector", []
+    from pathlib import Path
+    out = Path(out_dir) if out_dir else None
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
+    for i in pages:
+        page = doc[i]
+        page_rows = _rows_from_page(page, legend)
+        if not page_rows and not page.get_text().strip():   # raster page
+            page_rows, note = _ocr_rows(page, legend)
+            if page_rows:
+                source = "ocr"
+                log.info("page %d via %s", i + 1, note)
+        new = 0
+        for r in page_rows:
+            if r["example"] in seen:
+                continue
+            seen.add(r["example"])
+            r["page"] = i + 1
+            rows.append(r)
+            new += 1
+        if new:
+            used_pages.append(i + 1)
+        # crop only pages that actually contributed table rows (skip prose pages
+        # the density heuristic flagged but that hold no table)
+        if out and crop and new:
+            tf = page.find_tables()
+            clip = tf.tables[0].bbox if tf.tables else page.rect
+            name = out / f"table_p{i + 1}.png"
+            page.get_pixmap(dpi=200, clip=clip).save(str(name))
+            result["images"].append(str(name))
+
+    rows.sort(key=lambda r: r["example"])
+    result.update(available=True, source=source, pages=used_pages,
+                  legend=legend, rows=rows,
+                  by_example={r["example"]: r for r in rows})
+    if not rows:
+        result["reason"] = "table pages found but no rows parsed"
+    return result
+
+
+def activity_label(row: dict) -> str:
+    """One-line activity label for a table row: the numeric reading if present,
+    else the grade with its decoded range."""
+    nums = [f"{m}={row[k]}" for m, k in (("DC50", "DC50"), ("IC50", "IC50"),
+            ("EC50", "EC50"), ("Dmax", "Dmax")) if row.get(k)]
+    if nums:
+        return "; ".join(nums)
+    cat = row.get("category")
+    if not cat:
+        return ""
+    rng = []
+    if row.get("dc50_nM"):
+        rng.append(f"DC50{row['dc50_nM']} nM")
+    if row.get("dmax_pct"):
+        rng.append(f"Dmax{row['dmax_pct']}%")
+    return f"{cat} ({'; '.join(rng)})" if rng else cat
