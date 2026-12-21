@@ -31,18 +31,19 @@ on:
         required: false
         default: ""
       reconstruct:
-        description: "Also reconstruct & mass-verify the example structures (slower; installs RDKit + OPSIN)"
+        description: "Reconstruct & mass-verify the example structures (on by default; slower, installs RDKit + OPSIN). Untick to scan text only."
         type: boolean
-        default: false
+        default: true
       pdf_url:
         description: "Optional: fetch one more PDF from a direct URL (put its patent number in 'patents')."
         required: false
         default: ""
-  # Also runs the default example when the scanner changes on this branch, so it
-  # works before the workflow reaches the default branch (where the Run button lives).
+  # Auto-run when a PDF is added to patents/ (upload via the web UI and the scan
+  # starts by itself, full reconstruction included), or when the scanner changes.
   push:
-    branches: [claude/compassionate-pasteur-jreqiq]
+    branches: [main, claude/compassionate-pasteur-jreqiq]
     paths:
+      - "e3-binder-miner/patents/**"
       - "e3-binder-miner/e3miner/patent_scan.py"
       - "e3-binder-miner/e3miner/warhead_scan.py"
       - "e3-binder-miner/e3miner/patent_text.py"
@@ -59,10 +60,14 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: e3-binder-miner
+    # Reconstruct on a manual run when the box is ticked; always on an auto-run
+    # (push), since that is the "upload a PDF and get everything" path.
+    env:
+      DO_RECON: ${{ (github.event_name != 'workflow_dispatch' || inputs.reconstruct) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -72,7 +77,7 @@ jobs:
 
       # OPSIN (via py2opsin) needs Java; only set it up when reconstructing.
       - name: Set up Java (for OPSIN)
-        if: ${{ inputs.reconstruct }}
+        if: ${{ env.DO_RECON == 'true' }}
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -101,7 +106,7 @@ jobs:
       - name: Install
         run: |
           pip install "requests>=2.31"
-          if [ "${{ inputs.reconstruct }}" = "true" ]; then
+          if [ "$DO_RECON" = "true" ]; then
             pip install py2opsin "rdkit>=2023.3"
           fi
           if ls patents/*.pdf >/dev/null 2>&1; then
@@ -129,7 +134,7 @@ jobs:
       - name: Scan patents
         env:
           IN_PATENTS: ${{ inputs.patents }}
-          RECON: ${{ inputs.reconstruct && '--reconstruct' || '' }}
+          RECON: ${{ env.DO_RECON == 'true' && '--reconstruct' || '' }}
         run: |
           set -euo pipefail
           out="runs/patent-scan_$(date -u +%Y-%m-%d_%H%M)"

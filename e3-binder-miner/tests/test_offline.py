@@ -217,6 +217,19 @@ def test_recruiter_tiers_and_new_generation():
     nlinked_crbn = "O=C1CCCC(=O)N1c1ccc(F)cc1"
     e3, tier, _ = chem.recruiter_detail(nlinked_crbn)
     assert e3 == "CRBN" and tier == "generalized", (e3, tier)
+    # new-generation VHL with a *tertiary* carbinol (4-hydroxy-4-methyl
+    # pyrrolidine, as in some recent STAT6-degrader examples): the [CX4] ring-carbon
+    # pattern must catch it where the older [CH] pattern silently dropped it.
+    tert_vhl = "CC(=O)N1CC(O)(C)CC1c1cscn1"
+    e3, tier, _ = chem.recruiter_detail(tert_vhl)
+    assert e3 == "VHL" and tier == "generalized", (e3, tier)
+    # newer CRBN warhead: an N-aryl dihydrouracil (glutarimide replacement) ->
+    # recognised as CRBN, where a glutarimide-only SMARTS set saw nothing
+    dhu_crbn = "O=C1CCN(c2ccc(C)cc2)C(=O)N1"
+    e3, tier, _ = chem.recruiter_detail(dhu_crbn)
+    assert e3 == "CRBN" and tier == "generalized", (e3, tier)
+    # an unsaturated uracil is a different motif and must not trip the DHU handle
+    assert chem.recruiter_e3("O=C1C=CN(c2ccccc2)C(=O)N1") == ""
     # a bare, unsubstituted glutarimide is NOT a recruiter flag (needs a handle)
     assert chem.recruiter_e3("O=C1CCCC(=O)N1") == ""
     # a plain 3-hydroxypyrrolidine must not read as VHL
@@ -965,10 +978,14 @@ def test_reconstruct_exports(tmp_path):
     rows = [
         {"patent": "WO-X", "example": "Example 1", "smiles": "CC(=O)Oc1ccccc1C(=O)O",
          "obs_mh": 181.0, "calc_mh": 181.05, "verified": True, "stereo_kept": False,
-         "recruiter_e3": "VHL", "mw": 180.04, "activity_str": "DC50=5 nM; Dmax=92 %"},
+         "recruiter_e3": "VHL", "warhead": "VHL (hydroxyproline)",
+         "warhead_tier": "canonical", "mw": 180.04, "logp": 1.2, "hbd": 1, "hba": 4,
+         "tpsa": 63.6, "activity_str": "DC50=5 nM; Dmax=92 %", "activity_category": "A"},
         {"patent": "WO-X", "example": "Example 2", "smiles": "c1ccccc1",
          "obs_mh": None, "calc_mh": None, "verified": False, "stereo_kept": False,
-         "recruiter_e3": "", "mw": 78.05, "activity_str": ""},
+         "recruiter_e3": "", "warhead": "", "warhead_tier": "", "mw": 78.05,
+         "logp": 1.7, "hbd": 0, "hba": 0, "tpsa": 0.0,
+         "activity_str": "", "activity_category": ""},
     ]
     # export_rows flattens [(patent, summary), ...] down to structure rows only
     flat = rc.export_rows([("WO-X", {"results": [
@@ -982,10 +999,18 @@ def test_reconstruct_exports(tmp_path):
         assert n == 2
         sdf = (tmp_path / "x.sdf").read_text()
         assert ">  <Activity>" in sdf and "DC50=5 nM" in sdf and ">  <SMILES>" in sdf
+        assert ">  <warhead>" in sdf and ">  <ActivityCategory>" in sdf and ">  <tpsa>" in sdf
         n = rc.write_html(rows, tmp_path / "x.html")
         assert n == 2
         html = (tmp_path / "x.html").read_text()
         assert "<svg" in html and "DC50=5 nM" in html and "mass-verified" in html
+        # rich filter UI: range inputs, activity-grade select, warhead sub-type option
+        assert 'data-k="mw"' in html and 'data-k="tpsa"' in html and 'data-k="hbd"' in html
+        assert 'class="whf"' in html and "VHL (hydroxyproline) · canonical" in html
+        assert 'id="dens"' in html and 'grade A' in html
+        # per-card data attributes drive the filters
+        assert 'data-wh="VHL (hydroxyproline) · canonical"' in html
+        assert 'data-cat="A"' in html and 'data-tpsa="63.6"' in html
     try:
         import openpyxl  # noqa: F401
     except Exception:                                      # noqa: BLE001
@@ -997,6 +1022,8 @@ def test_reconstruct_exports(tmp_path):
         ws = wb.active
         header = [c.value for c in ws[1]]
         assert "SMILES" in header and "activity" in header
+        assert "warhead" in header and "TPSA" in header and "HBD" in header \
+            and "activity grade" in header
 
 
 def test_reconstruct_end_to_end():

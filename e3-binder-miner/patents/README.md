@@ -10,13 +10,16 @@ on linearisation), so the PDF is the way to recover it.
 1. In GitHub, open this `patents/` folder → **Add file ▸ Upload files**.
 2. Drag the PDF in and commit. (The web uploader allows files up to **25 MB**; for
    larger PDFs use `git`/Git LFS, or paste a direct URL at run time — see below.)
-3. Go to **Actions ▸ Patent warhead scan ▸ Run workflow**. **Leave _patents_
-   blank to scan every PDF here**, or type specific numbers to scan a selection —
-   their PDFs are paired automatically. Tick **reconstruct** to also merge the
-   activity onto rebuilt structures.
+3. **That's it — committing a PDF here auto-starts the scan** (full reconstruction
+   included) under **Actions ▸ Patent warhead scan**. Open the latest run to watch
+   it; its **job summary** shows the results inline, and the `patent-warhead-scan`
+   artifact holds the files.
 
-Every run's **job summary** opens with a *"Patent PDFs available in `patents/`"*
-list, so you can see what is here and what the numbers are without opening files.
+Every auto-run scans **every** PDF in this folder. To scan just a selection (or to
+re-run without changing files), use **Actions ▸ Patent warhead scan ▸ Run
+workflow** and type specific numbers in *patents* (blank = all). Each run's job
+summary opens with a *"Patent PDFs available in `patents/`"* list, so you can see
+what is here and what the numbers are without opening files.
 
 The run's `patent-warhead-scan` artifact includes `activity_<patent>.csv`, the
 cropped `tables_<patent>/*.png`, and (with reconstruct) the activity folded into

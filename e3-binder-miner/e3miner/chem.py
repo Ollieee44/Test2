@@ -91,14 +91,16 @@ def triage(p: Props) -> list[str]:
 # novel-but-real warheads. The classic VHL ligand is a 4-hydroxyproline-2-
 # *carboxamide* (2 H-bond donors), but newer VHL engagers replace the C2
 # carboxamide with a C2 heteroaryl and keep only the hydroxyl (1 HBD) — the
-# generalized "N-acyl-4-hydroxypyrrolidine" core catches both. Likewise newer
-# cereblon binders attach through the glutarimide *nitrogen* rather than C3.
+# generalized "N-acyl-4-hydroxypyrrolidine" core catches both. Its ring carbons are
+# [CX4] (not [CH]) so a 4-substituted carbinol (e.g. the 4-hydroxy-4-methyl
+# pyrrolidine of some recent VHL ligands) still matches. Likewise newer cereblon
+# binders attach through the glutarimide *nitrogen* rather than C3.
 # Each entry: (display name, E3 ligase key recruited, SMARTS, tier).
 _HANDLE_DEFS = [
     ("VHL (hydroxyproline-2-carboxamide)", "VHL",
      "[OX2H]C1C[CH](N(C1)C=O)C(=O)N", "canonical"),
     ("VHL (4-hydroxypyrrolidine core)", "VHL",
-     "[OX2H][CH]1C[CH]([#6])N([CX3]=[OX1])C1", "generalized"),
+     "[OX2H][CX4]1C[CX4]([#6])N([CX3]=[OX1])C1", "generalized"),
     ("cereblon (phthalimide-glutarimide)", "CRBN",
      "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1", "canonical"),
     ("cereblon (isoindolinone-glutarimide)", "CRBN",
@@ -107,6 +109,13 @@ _HANDLE_DEFS = [
      "O=C1CCCC(=O)N1[!#1]", "generalized"),
     ("cereblon (C3-substituted glutarimide)", "CRBN",
      "O=C1CCC([!#1])C(=O)N1", "generalized"),
+    # Newer CRBN binders replace the glutarimide with an N-aryl DIHYDROURACIL
+    # (tetrahydropyrimidine-2,4-dione) -- a more metabolically stable imide that
+    # keeps the cereblon-contact N-H donor. N1 carries the aryl/alkyl tether, the
+    # C5-C6 edge is saturated (vs unsaturated uracil). Seen on recent STAT6
+    # degrader examples.
+    ("cereblon (aryl-dihydrouracil)", "CRBN",
+     "[#6]N1C(=O)NC(=O)CC1", "generalized"),
 ]
 _HANDLE_SMARTS = None
 
