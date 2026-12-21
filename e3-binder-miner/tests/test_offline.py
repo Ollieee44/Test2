@@ -450,6 +450,14 @@ def test_surechembl_ucid():
     assert ucid("CN113292658B") == "CN-113292658-B"
     assert ucid("not-a-patent") == ""
     assert patent_url("US10787443B2") == "https://www.surechembl.org/patent/US-10787443-B2"
+    # tolerate the common OCR/typo kind-code digit<->letter confusion (A1 -> Al)
+    assert ucid("WO2026215237Al") == "WO-2026215237-A1"   # trailing l -> 1
+    assert ucid("wo2026215237al") == "WO-2026215237-A1"   # lowercase input
+    assert ucid("WO2026215237BI") == "WO-2026215237-B1"   # I -> 1
+    # ...but a lone kind letter and a real digit kind are left untouched
+    assert ucid("WO2026215237A") == "WO-2026215237-A"
+    assert ucid("EP1234567B") == "EP-1234567-B"
+    assert ucid("WO2026215237A1") == "WO-2026215237-A1"
 
 
 def test_warhead_substructure_newgen_cores():

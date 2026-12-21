@@ -21,10 +21,26 @@ from .models import PATENT, normalize_patent
 PATENT_URL = "https://www.surechembl.org/patent/{}"
 
 
+# OCR/typo confusions that turn a digit into a look-alike letter. Patent numbers
+# are often copied from PDFs/OCR where these slip in (e.g. "A1" -> "Al").
+_DIGIT_FIX = {"L": "1", "I": "1", "O": "0", "S": "5", "B": "8"}
+
+
 def ucid(patent_number: str) -> str:
     """Patent publication number -> SureChEMBL UCID (e.g. US10787443B2 ->
-    US-10787443-B2, WO2019107993A1 -> WO-2019107993-A1)."""
+    US-10787443-B2, WO2019107993A1 -> WO-2019107993-A1).
+
+    Tolerant of the common OCR/typo digit<->letter confusions in the kind code,
+    where the trailing kind *digit* was captured as a look-alike letter (so
+    "WO2026215237Al" -> "WO-2026215237-A1", "US10787443B2" unchanged). Only the
+    one trailing kind-position character is repaired -- never the country code or
+    the serial number -- because a kind code is always a letter then a digit, so
+    a trailing letter there cannot be valid."""
     n = re.sub(r"[\s/.-]", "", (patent_number or "").upper())
+    # kind digit OCR'd as a letter:  <serial-digit><kind-letter><look-alike> ->
+    # fix only that final char (requires a real digit + kind letter before it).
+    n = re.sub(r"(\d[A-Z])([LIOSB])$",
+               lambda m: m.group(1) + _DIGIT_FIX[m.group(2)], n)
     m = re.match(r"^([A-Z]{2})(\d+)([A-Z]\d?)?$", n)
     if not m:
         return ""
