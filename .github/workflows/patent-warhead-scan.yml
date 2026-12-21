@@ -12,6 +12,13 @@ name: Patent warhead scan
 # "patent-warhead-scan" artifact (patents.json, summary.md). Tick "reconstruct"
 # to also rebuild & mass-verify the example structures (slower; adds RDKit+OPSIN
 # and a reconstructions.csv to the artifact).
+#
+# Biological-activity TABLE (--pdf): GitHub's Run-workflow form can't take a file
+# upload, so put the patent PDF where the job can read it and name it in "pdf":
+#   * upload it to e3-binder-miner/patents/ (Add file -> Upload files in the web
+#     UI; <=25 MB), then give the filename or leave "pdf" blank to auto-match by
+#     patent number; or
+#   * paste a direct PDF URL (works for openly downloadable PDFs only).
 
 on:
   workflow_dispatch:
@@ -24,6 +31,10 @@ on:
         description: "Also reconstruct & mass-verify the example structures (slower; installs RDKit + OPSIN)"
         type: boolean
         default: false
+      pdf:
+        description: "Activity-table PDF: a direct URL, or a filename in e3-binder-miner/patents/. Blank = auto-match a patents/ file by patent number."
+        required: false
+        default: ""
   # Also runs the default example when the scanner changes on this branch, so it
   # works before the workflow reaches the default branch (where the Run button lives).
   push:
@@ -32,6 +43,7 @@ on:
       - "e3-binder-miner/e3miner/patent_scan.py"
       - "e3-binder-miner/e3miner/warhead_scan.py"
       - "e3-binder-miner/e3miner/patent_text.py"
+      - "e3-binder-miner/e3miner/patent_tables.py"
       - ".github/workflows/patent-warhead-scan.yml"
 
 permissions:
@@ -63,12 +75,51 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # The scan is text-only (just needs `requests`); --reconstruct adds RDKit+OPSIN.
+      # Resolve the optional activity-table PDF: a URL (download), a file in
+      # patents/, a direct path, or -- when "pdf" is blank -- auto-match a
+      # patents/ file by the first patent's digits.
+      - name: Resolve activity-table PDF
+        env:
+          PDF_IN: ${{ inputs.pdf }}
+          IN_PATENTS: ${{ inputs.patents || 'WO2026215237A1' }}
+        run: |
+          set -euo pipefail
+          pdf=""
+          if [ -n "${PDF_IN}" ]; then
+            if printf '%s' "$PDF_IN" | grep -qiE '^https?://'; then
+              echo "downloading PDF from URL"
+              curl -fsSL "$PDF_IN" -o /tmp/patent.pdf && pdf=/tmp/patent.pdf
+            elif [ -f "patents/$PDF_IN" ]; then pdf="patents/$PDF_IN"
+            elif [ -f "$PDF_IN" ]; then pdf="$PDF_IN"
+            else echo "::warning::pdf '$PDF_IN' not found as URL, patents/ file or path"; fi
+          elif [ -d patents ]; then
+            # auto-match: normalised (alnum, upper) first patent number as a
+            # substring of a normalised patents/ filename -- e.g. WO2026215237A1
+            # matches "WO2026215237A1.pdf".
+            key=$(printf '%s' "$IN_PATENTS" | tr ',' ' ' | awk '{print $1}' \
+                  | tr -cd 'A-Za-z0-9' | tr '[:lower:]' '[:upper:]')
+            if [ -n "$key" ]; then
+              for f in patents/*.pdf patents/*.PDF; do
+                [ -f "$f" ] || continue
+                base=$(basename "$f" | tr -cd 'A-Za-z0-9' | tr '[:lower:]' '[:upper:]')
+                case "$base" in *"$key"*) pdf="$f"; break;; esac
+              done
+            fi
+          fi
+          echo "PDF_PATH=$pdf" >> "$GITHUB_ENV"
+          if [ -n "$pdf" ]; then echo "activity-table PDF: $pdf"; else echo "no PDF -> activity-table extraction skipped"; fi
+
+      # The scan is text-only (just needs `requests`); --reconstruct adds
+      # RDKit+OPSIN; a PDF adds pymupdf (+ tesseract for the OCR fallback).
       - name: Install
         run: |
           pip install "requests>=2.31"
           if [ "${{ inputs.reconstruct }}" = "true" ]; then
             pip install py2opsin "rdkit>=2023.3"
+          fi
+          if [ -n "${PDF_PATH:-}" ]; then
+            pip install pymupdf pytesseract
+            sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr || true
           fi
 
       - name: Restore HTTP cache
@@ -86,7 +137,7 @@ jobs:
           set -euo pipefail
           out="runs/patent-scan_$(date -u +%Y-%m-%d_%H%M)"
           echo "OUT=$out" >> "$GITHUB_ENV"
-          python -m e3miner.patent_scan $IN_PATENTS $RECON -o "$out"
+          python -m e3miner.patent_scan $IN_PATENTS $RECON ${PDF_PATH:+--pdf "$PDF_PATH"} -o "$out"
 
       - name: Job summary
         if: always() && env.OUT != ''
