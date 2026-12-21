@@ -1,0 +1,910 @@
+"""Offline tests: query building, scoring, de-duplication and report writing.
+Run with:  python -m pytest tests  (or python tests/test_offline.py)"""
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from e3miner.ligases import resolve  # noqa: E402
+from e3miner.models import PATENT, ARTICLE, Record, merge, normalize_patent, score  # noqa: E402
+from e3miner.report import meta_for, write_all  # noqa: E402
+from e3miner.sources import Config, europepmc, google_patents, pubmed  # noqa: E402
+
+
+def test_resolve_synonyms_and_custom():
+    ligs = resolve(["ro52", "VHL", "RNF213"])
+    assert [l.key for l in ligs] == ["TRIM21", "VHL", "RNF213"]
+    assert ligs[2].family == "custom"
+
+
+def test_queries_contain_terms():
+    lig = resolve(["TRIM21"])[0]
+    cfg = Config(since=2018)
+    q = europepmc.build_query(lig, cfg)
+    assert '"TRIM21"' in q and "TITLE_ABS" in q and "PUB_YEAR:[2018" in q
+    assert '"TRIM21"[tiab]' in pubmed.build_query(lig, cfg)
+    assert "CL=(TRIM21 OR Ro52)" in google_patents.build_url(lig, cfg, 0, 100)
+    assert google_patents.web_link(lig, cfg).startswith("https://patents.google.com/?q=")
+
+
+def test_patent_normalisation():
+    assert normalize_patent("WO2012010855A1") == "WO2012010855"
+    assert normalize_patent("WO-2012010855-A1") == "WO2012010855"
+    assert normalize_patent("US10787443B2") == "US10787443"
+
+
+def test_score_and_merge():
+    lig = resolve(["TRIM21"])[0]
+    a = Record("Discovery of a TRIM21 ligand for PROTAC degraders", "https://x/1", "europepmc",
+               ARTICLE, "TRIM21", doi="10.1/ABC")
+    b = Record("Discovery of a TRIM21 ligand for PROTAC degraders", "https://y/1", "pubmed",
+               ARTICLE, "TRIM21", doi="10.1/abc", pmid="123")
+    c = Record("TRIM21 in lupus", "https://z", "pubmed", ARTICLE, "TRIM21", pmid="9")
+    p1 = Record("TRIM21 binder", "https://p1", "google_patents", PATENT, "TRIM21",
+                patent_number="WO2024123456A1")
+    p2 = Record("TRIM21 binder", "https://p2", "europepmc", PATENT, "TRIM21",
+                patent_number="WO2024123456")
+    for r in (a, b, c, p1, p2):
+        r.score = score(r, lig)
+    assert a.score > c.score
+    m = merge([a, b, c, p1, p2])
+    assert len(m) == 3
+    top = m[0]
+    assert top.found_by == ["europepmc", "pubmed"] and top.pmid == "123"
+
+
+def test_report_writes_all_formats():
+    lig = resolve(["VHL"])[0]
+    r = Record("VHL ligand <i>VH032</i>", "https://example.org", "europepmc", ARTICLE, "VHL")
+    assert r.title == "VHL ligand VH032"
+    r.score = score(r, lig)
+    r.extra_links = ["https://www.surechembl.org/patent/US-10787443-B2"]
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d)
+        write_all(out, [r], [{"source": "europepmc", "ligase": "VHL", "hits": 1, "error": "",
+                              "seconds": 0}], {"VHL": {"PubMed": "https://pubmed"}},
+                  meta_for([lig], ["europepmc"], Config(), 1))
+        for f in ("report.html", "links.md", "results.csv", "results.json"):
+            assert (out / f).stat().st_size > 0
+        assert json.loads((out / "results.json").read_text())["results"][0]["url"] == "https://example.org"
+        md = (out / "links.md").read_text()
+        assert "https://example.org" in md
+        # extra_links (e.g. SureChEMBL enrichment) must also appear in the link list
+        assert "surechembl.org/patent/US-10787443-B2" in md
+
+
+def test_chem_properties_and_triage():
+    from e3miner import chem
+    # VH032-like VHL ligand: beyond rule of 5 by MW
+    p = chem.from_smiles("Cc1ncsc1-c1ccc(CNC(=O)[C@@H]2C[C@@H](O)CN2C(=O)"
+                         "C(NC(=O)c2ccccc2)C(C)(C)C)cc1")
+    if chem.HAVE_RDKIT:
+        assert 500 < p.mw < 560 and p.hbd == 3 and p.inchikey
+        assert "bRo5" in p.flags
+        frag = chem.from_smiles("Cc1cc(CC(=O)NC(C)C)on1")
+        assert "fragment (Ro3)" in frag.flags and "Lipinski Ro5" in frag.flags
+    # fallback path: source-supplied props, no RDKit needed
+    fb = chem.from_smiles("", {"mw": 300, "logp": 2, "hbd": 1, "hba": 3, "rotb": 2})
+    assert fb.mw == 300 and "fragment (Ro3)" in fb.flags
+
+
+def test_compound_dedup_keeps_strongest():
+    from e3miner.compounds import Compound, dedup
+    a = Compound("VHL", "CCO", "chembl", "u1", "d1", affinity_nM=500, inchikey="K1")
+    b = Compound("VHL", "CCO", "bindingdb", "u2", "", affinity_nM=50, inchikey="K1")
+    m = dedup([a, b])
+    assert len(m) == 1 and m[0].affinity_nM == 50
+    assert "chembl" in m[0].source and "bindingdb" in m[0].source
+    assert m[0].doc_url == "d1"   # merged from the weaker record
+
+
+def test_report_with_compounds():
+    from e3miner.compounds import Compound
+    lig = resolve(["VHL"])[0]
+    r = Record("VHL ligand", "https://example.org", "europepmc", ARTICLE, "VHL")
+    r.score = score(r, lig)
+    c = Compound("VHL", "CCO", "chembl", "https://chembl/1", "https://doi/1",
+                 affinity_type="IC50", affinity_nM=12.0,
+                 props={"mw": 450, "logp": 3.1, "qed": 0.6}, flags=["Lipinski Ro5"])
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d)
+        write_all(out, [r], [], {}, meta_for([lig], ["chembl"], Config(), 1), compounds=[c])
+        assert (out / "compounds.csv").stat().st_size > 0
+        cj = json.loads((out / "compounds.json").read_text())
+        assert cj[0]["mw"] == 450 and cj[0]["affinity_nM"] == 12.0
+        assert "Compounds &amp; properties" in (out / "report.html").read_text()
+    # round-trip: to_dict() flattens props, from_dict() must re-nest them
+    c2 = Compound.from_dict(c.to_dict())
+    assert c2.props.get("mw") == 450 and c2.props.get("qed") == 0.6
+    assert "mw" not in c2.__dict__ or "mw" not in Compound.__dataclass_fields__
+    assert c2.to_dict()["logp"] == 3.1 and c2.affinity_nM == 12.0
+
+
+
+
+def test_role_classification():
+    from e3miner.role import classify, TARGET, HANDLE, LIST, UNCLEAR
+    from e3miner.models import ARTICLE, PATENT, STRUCTURE
+    vhl = resolve(["VHL"])[0]
+    trim = resolve(["TRIM21"])[0]
+    # target: a new VHL ligand
+    r = Record("Discovery of novel VHL ligands by fragment screening", "u", "europepmc", ARTICLE, "VHL")
+    assert classify(r, vhl)[0] == TARGET
+    # handle: VHL used to degrade BRD4
+    r = Record("Bifunctional PROTAC degraders of BRD4 using a VHL ligand", "u", "google_patents", PATENT, "VHL",
+               snippet="comprising a BRD4-binding moiety and an E3 ligase binding moiety (VHL ligand VH032)")
+    assert classify(r, vhl)[0] == HANDLE
+    # boilerplate list: TRIM21 only named in a generic enumeration
+    r = Record("Compounds for targeted protein degradation", "u", "google_patents", PATENT, "TRIM21",
+               snippet="The E3 ligase binding moiety may be selected from cereblon, VHL, MDM2, "
+                       "cIAP1, KEAP1, TRIM21, NEDD4 and DCAF15.")
+    assert classify(r, trim)[0] == LIST
+    # structured source is always target
+    r = Record("9GTE: TRIM21 PRY-SPRY bound to suramin", "u", "pdb", STRUCTURE, "TRIM21")
+    assert classify(r, trim)[0] == TARGET
+    # established handle used to degrade another named protein -> handle
+    for t in ["Novel VHL ligand-based PROTACs targeting JNK1: design and synthesis",
+              "Developing MYC Degraders Bearing the Von Hippel-Lindau Ligand",
+              "Selective Degradation of MLK3 by a Novel CEP1347-VHL-02 PROTAC"]:
+        assert classify(Record(t, "u", "google_patents", PATENT, "VHL"), vhl)[0] == HANDLE, t
+    # a genuine VHL ligand paper survives as target even amid PROTAC language
+    r = Record("Discovery of a Series of Covalent Ligands That Bind to Cys77 of VHL",
+               "u", "europepmc", ARTICLE, "VHL", snippet="covalent hit targeting VHL for protein degradation")
+    assert classify(r, vhl)[0] == TARGET
+    # emerging-E3 glue/ligand discovery stays target (title wins over body)
+    for t in ["Selective degradation of multimeric proteins by TRIM21-based molecular glue and PROTAC degrader",
+              "Elaboration of molecular glues that target TRIM21 into TRIMTACs",
+              "Crystallographic fragment screening reveals ligand hotspots in TRIM21"]:
+        assert classify(Record(t, "u", "europepmc", ARTICLE, "TRIM21"), trim)[0] == TARGET, t
+
+
+
+
+def test_compound_classification_and_assay():
+    from e3miner import chem
+    # a VHL-based PROTAC (big, flexible) vs a small VHL ligand
+    protac = "Cc1ncsc1-c1ccc(CNC(=O)C2CC(O)CN2C(=O)C(NC(=O)COCCOCCOCCOc2ccc(-c3csc(n3)N3CCNCC3)cc2)C(C)(C)C)cc1"
+    p = chem.from_smiles(protac)
+    if chem.HAVE_RDKIT:
+        cls, notes = chem.classify_compound(p, protac)
+        assert cls == "PROTAC / bifunctional"
+    small = chem.from_smiles("Cc1ncsc1-c1ccc(CNC(=O)C2CC(O)CN2C(=O)C(N)C(C)(C)C)cc1")
+    cls2, _ = chem.classify_compound(small, "Cc1ncsc1-c1ccc(CNC(=O)C2CC(O)CN2C(=O)C(N)C(C)(C)C)cc1")
+    if chem.HAVE_RDKIT:
+        assert cls2 in ("ligand / binder", "fragment")
+    # functional assay on a small molecule -> possible glue
+    gsmi = "O=C1CCC(N2Cc3ccc(Oc4ccccc4)cc3C2=O)C(=O)N1"  # IMiD-sized (MW ~336)
+    glue = chem.from_smiles(gsmi)
+    cls3, notes3 = chem.classify_compound(glue, gsmi, assay_type="F")
+    if chem.HAVE_RDKIT:
+        assert cls3 == "molecular glue?"
+
+
+def test_recruiter_warhead_detection():
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    vh032 = "CC(=O)N[C@H](C(=O)N1C[C@H](O)C[C@H]1C(=O)NCc1ccc(-c2scnc2C)cc1)C(C)(C)C"
+    pom = "Nc1cccc2c1C(=O)N(C1CCC(=O)NC1=O)C2=O"
+    assert chem.recruiter_e3(vh032) == "VHL"
+    assert chem.recruiter_e3(pom) == "CRBN"
+    assert chem.recruiter_e3("CC(=O)Oc1ccccc1C(=O)O") == ""   # aspirin: none
+
+
+def test_recruiter_tiers_and_new_generation():
+    """The tiered detectors must catch later-generation warheads the canonical
+    ligand SMARTS would miss: a 1-HBD VHL engager whose C2 carboxamide is
+    replaced by a heteroaryl, and an N-linked (rather than C3-linked) glutarimide.
+    Mass/stereo-independent; this is the fix for silently mislabelling such
+    compounds as having 'no recruiter'."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    # classic VHL ligand -> matched at the canonical tier
+    vh032 = "CC(=O)N[C@H](C(=O)N1C[C@H](O)C[C@H]1C(=O)NCc1ccc(-c2scnc2C)cc1)C(C)(C)C"
+    e3, tier, name = chem.recruiter_detail(vh032)
+    assert e3 == "VHL" and tier == "canonical"
+    # new-generation VHL: N-acyl-4-hydroxy-2-(thiazol-4-yl)pyrrolidine, 1 HBD,
+    # no C2 carboxamide -> only the generalized core catches it
+    newgen_vhl = "CC(=O)N1CC(O)CC1c1cscn1"
+    e3, tier, name = chem.recruiter_detail(newgen_vhl)
+    assert e3 == "VHL" and tier == "generalized", (e3, tier)
+    assert chem.from_smiles(newgen_vhl).hbd == 1      # the 1-HBD signature
+    # N-linked glutarimide (cereblon) that the old C3-substituted SMARTS missed
+    nlinked_crbn = "O=C1CCCC(=O)N1c1ccc(F)cc1"
+    e3, tier, _ = chem.recruiter_detail(nlinked_crbn)
+    assert e3 == "CRBN" and tier == "generalized", (e3, tier)
+    # a bare, unsubstituted glutarimide is NOT a recruiter flag (needs a handle)
+    assert chem.recruiter_e3("O=C1CCCC(=O)N1") == ""
+    # a plain 3-hydroxypyrrolidine must not read as VHL
+    assert chem.recruiter_e3("OC1CCNC1") == ""
+
+
+def test_warhead_name_scanner():
+    """Layer-0: flag a warhead from (obfuscated) NAME text, no structure needed."""
+    from e3miner import warhead_scan as ws
+    # canon absorbs injected spaces, digits, punctuation and the v->y / ii->n tactics
+    assert ws.canon("4-Hydroxy-pyrrolidin-1-yl") == "hydroxypyrrolidinyl"
+    assert "pyrrolidin" in ws.canon("pvrrolidin")          # v->y
+    # classic VHL name (hydroxyproline adjacent to pyrrolidine)
+    classic = "(2S,4R)-4-hydroxypyrrolidine-2-carboxamide, N-ethyl-S-methylsulfonimidoyl"
+    hits = ws.scan_text(classic)
+    assert any(h.e3 == "VHL" and h.primary for h in hits)
+    # new-gen VHL name: C2 heteroaryl sits BETWEEN hydroxy and pyrrolidin -> the
+    # proximity pattern still fires (a bare substring would miss it)
+    newgen = "4-hydroxy-2-(2-(1-methyl-1H-pyrazol-4-yl)thiazol-4-yl)pyrrolidin-1-yl"
+    assert any(h.e3 == "VHL" and h.primary for h in ws.scan_text(newgen))
+    # obfuscated spelling (v->y, injected spaces) of the same core still flags
+    obf = "4- hydroxy -2- (thiazol-4-vl) pvrrolidin -1- vl"
+    assert any(h.e3 == "VHL" and h.primary for h in ws.scan_text(obf))
+    # CRBN names: glutarimide / dioxopiperidine and named IMiDs
+    assert any(h.e3 == "CRBN" for h in ws.scan_text("...amino)piperidine-2,6-dione"))
+    assert any(h.e3 == "CRBN" for h in ws.scan_text("built on pomalidomide"))
+    # a benign molecule name raises no primary flag
+    assert not any(h.primary for h in ws.scan_text("acetylsalicylic acid (aspirin)"))
+    # patent-level roll-up over example blocks, with a per-E3 review queue
+    blocks = [classic, newgen, "unrelated pyrimidine intermediate",
+              "...3-(aryl)piperidine-2,6-dione degrader"]
+    res = ws.scan_patent(" ".join(blocks), blocks)
+    assert res["flagged"] is True
+    assert "VHL" in res["e3"] and res["example_counts"]["VHL"] == 2
+    assert res["example_counts"].get("CRBN") == 1
+    assert res["review_examples"]["VHL"] == [0, 1]
+
+
+def test_warhead_scan_document_splitting():
+    from e3miner import warhead_scan as ws
+    doc = ("preamble that should be ignored\n"
+           "EXAMPLE 1\n(2S,4R)-4-hydroxypyrrolidine-2-carboxamide ...\n"
+           "EXAMPLE 2\nsome pyrimidine intermediate, no warhead\n"
+           "EXAMPLE 3\n3-(aryl)piperidine-2,6-dione degrader\n")
+    blocks = ws.split_examples(doc)
+    assert len(blocks) == 3 and blocks[0].startswith("EXAMPLE 1")
+    res = ws.scan_document(doc)
+    assert res["flagged"] and res["example_counts"] == {"VHL": 1, "CRBN": 1}
+    # no EXAMPLE headings -> whole text scanned as one block
+    assert ws.split_examples("just 4-hydroxypyrrolidine-2-carboxamide prose") == \
+        ["just 4-hydroxypyrrolidine-2-carboxamide prose"]
+    assert ws.split_examples("   ") == []
+
+
+def test_warhead_name_scanner_emerging_e3s():
+    """Emerging E3s resolved by NAME on the digit-preserving canon_alnum stream:
+    KLHDC2, DCAF1 (vs DCAF16/DCAF11), DCAF15, DCAF16, RNF114."""
+    from e3miner import warhead_scan as ws
+    # canon_alnum keeps digits (so DCAF1 != DCAF16) and still applies v->y / ii->n
+    assert ws.canon_alnum("DCAF16 recruiter") == "dcaf16recruiter"
+    assert ws.canon_alnum("VprBP") == "yprbp"            # v->y
+    assert ws.canon("DCAF16") == "dcaf" == ws.canon("DCAF1")   # why alnum exists
+
+    def e3s(text):
+        return {h.e3 for h in ws.scan_text(text) if h.primary}
+
+    # explicit ligase names, each resolving to its own paralog
+    assert e3s("binds KLHDC2 to recruit the ligase") == {"KLHDC2"}
+    assert e3s("a DCAF16-recruiting targeted glue") == {"DCAF16"}
+    assert e3s("DCAF15-dependent RBM39 degradation") == {"DCAF15"}
+    assert e3s("engages the RNF114 E3 ligase") == {"RNF114"}
+    # DCAF1 via gene name AND via the VprBP alias (v->y), but NOT DCAF11/DCAF16
+    assert e3s("a DCAF1 WDR-domain ligand") == {"DCAF1"}
+    assert e3s("recruiting VprBP (Vpr-binding protein)") == {"DCAF1"}
+    assert "DCAF1" not in e3s("a DCAF11 ligand") and "DCAF1" not in e3s("DCAF16 glue")
+    # named recruiter ligands whose code is letters+digits (survive canon_alnum)
+    assert e3s("built on OICR-8268") == {"DCAF1"}
+    assert e3s("the AMPTX-1 degrader") == {"DCAF16"}
+    assert e3s("indisulam, an aryl-sulfonamide") == {"DCAF15"}
+    assert e3s("the covalent ligand nimbolide") == {"RNF114"}
+    # the diglycine C-degron motif only CORROBORATES: no primary flag on its own
+    dg = ws.scan_text("a diglycine C-end degron mimetic")
+    assert any(h.e3 == "KLHDC2" and not h.primary for h in dg)
+    assert not any(h.primary for h in dg)
+    # ...but ligase name + motif together flag KLHDC2 with both sub-signatures
+    res = ws.scan_document("KLHDC2 binder with a diglycine C-terminal degron mimetic")
+    assert res["flagged"] and res["e3"] == ["KLHDC2"]
+    assert {lab for e3, lab, _ in res["signatures"] if e3 == "KLHDC2"} == {
+        "KLHDC2 ligase named", "diglycine C-degron mimetic (corroborating)"}
+    # established VHL/CRBN scanning is unchanged by the additions
+    assert e3s("(2S,4R)-4-hydroxypyrrolidine-2-carboxamide") == {"VHL"}
+
+
+def test_reference_warheads():
+    from e3miner import warheads
+    from e3miner.compounds import Compound
+    refs = warheads.reference_compounds(["VHL", "CRBN"])
+    names = {c.name for c in refs}
+    assert "VH032" in names and "pomalidomide" in names
+    vh = next(c for c in refs if c.name == "VH032")
+    assert vh.recruiter == "VHL" and vh.source == "reference"
+    assert vh.cls == warheads.REF_CLASS
+    assert vh.props.get("hbd") is not None   # properties computed
+    # case-insensitive ligase match, and no spurious recruiters for an unqueried E3
+    assert warheads.reference_compounds(["vhl"]) and not warheads.reference_compounds(["BRCA1"])
+    # recruiter survives the JSON round-trip
+    c2 = Compound.from_dict(vh.to_dict())
+    assert c2.recruiter == "VHL" and c2.props.get("mw") == vh.props.get("mw")
+
+
+def test_report_has_recruiter_column():
+    from e3miner.compounds import Compound
+    lig = resolve(["VHL"])[0]
+    r = Record("VHL ligand", "https://example.org", "europepmc", ARTICLE, "VHL")
+    r.score = score(r, lig)
+    c = Compound("VHL", "CCO", "reference", "https://chembl/x", name="VH032",
+                 cls="recruiter warhead", recruiter="VHL",
+                 props={"mw": 472.6, "hbd": 3}, flags=[])
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d)
+        write_all(out, [r], [], {}, meta_for([lig], ["chembl"], Config(), 1), compounds=[c])
+        h = (out / "report.html").read_text()
+        assert "Recruiter" in h and "cl-warhead" in h and "Measured vs" in h
+        cj = json.loads((out / "compounds.json").read_text())
+        assert cj[0]["recruiter"] == "VHL"
+
+
+def test_warhead_crosstarget_plumbing():
+    # the "measured vs" target field round-trips and the warhead substructure
+    # queries are defined for the established handles
+    from e3miner.compounds import Compound
+    from e3miner import warheads
+    assert "VHL" in warheads.WARHEAD_SUBSTRUCTURE and "CRBN" in warheads.WARHEAD_SUBSTRUCTURE
+    c = Compound("VHL", "CCO", "chembl-warhead", "u", recruiter="VHL",
+                 target="Estrogen receptor", cls="PROTAC / bifunctional",
+                 affinity_type="IC50", affinity_nM=0.5, props={"mw": 1000})
+    c2 = Compound.from_dict(c.to_dict())
+    assert c2.target == "Estrogen receptor" and c2.recruiter == "VHL"
+    assert c2.to_dict()["target"] == "Estrogen receptor"
+
+
+_PATENT_HTML = """<html><head><title>x</title><script>junk()</script></head><body>
+<section itemprop="abstract"><div>Pyrimidine derivatives as STAT6 degraders and their use.</div></section>
+<section itemprop="description">
+<div class="description-paragraph">EXAMPLE 1</div>
+<div class="description-paragraph">(2S,4R)-4-hydroxypyrrolidine-2-carboxamide, N-ethyl-S-methylsulfonimidoyl phenyl ...</div>
+</section>
+<section itemprop="claims"><div>1. A compound of formula (I) which degrades STAT6.</div></section>
+</body></html>"""
+
+
+_CLEAN_HTML = ("<section itemprop=\"description\"><div>A kinase inhibitor of "
+               "formula (I); pyrimidine core. No E3 ligase recruiter.</div></section>")
+
+
+class _FakeHttp:
+    def __init__(self, html, by_url=None):
+        self.html = html                      # default page
+        self.by_url = by_url or {}            # substring -> page
+        self.calls = []
+
+    def text(self, url, *a, **k):
+        self.calls.append(url)
+        for frag, page in self.by_url.items():
+            if frag in url:
+                return page
+        return self.html
+
+
+def test_patent_text_extract():
+    from e3miner import patent_text
+    txt = patent_text.extract(_PATENT_HTML)
+    assert "hydroxypyrrolidine-2-carboxamide" in txt       # description captured
+    assert "degrades STAT6" in txt                          # claims captured
+    assert "junk()" not in txt                               # script stripped
+    # a VHL run's full-text scan then flags the recruiter
+    from e3miner import warhead_scan
+    assert "VHL" in warhead_scan.scan_patent(txt)["e3"]
+
+
+def test_scan_patents_enrichment():
+    """A patent found under VHL whose warhead is only in the description gets
+    tagged and promoted to 'handle', without any live network."""
+    from e3miner import runner
+    from e3miner.models import Record, PATENT
+    r = Record("Pyrimidine derivatives as STAT6 degraders",
+               "https://patents.google.com/patent/WO2026215237A1/en",
+               "google_patents", PATENT, "VHL",
+               patent_number="WO2026215237A1", role="unclear")
+    r.score = 6.0
+    # an unrelated patent with no warhead must be left untouched
+    clean = Record("Some kinase inhibitor", "https://patents.google.com/patent/WOxxxx/en",
+                   "google_patents", PATENT, "VHL", patent_number="WOxxxx", role="unclear")
+    http = _FakeHttp(_CLEAN_HTML, by_url={"WO2026215237A1": _PATENT_HTML})
+    n = runner.scan_patents(http, [r, clean], {"VHL"}, limit=10)
+    assert n == 1
+    assert r.extra.get("warhead_e3") == ["VHL"]
+    assert r.role == "handle" and "recruiter warhead" in r.role_reason
+    assert clean.extra.get("warhead_e3") is None and clean.role == "unclear"
+    # the flag reaches the HTML report and is text-searchable
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d)
+        write_all(out, [r, clean], [], {}, meta_for([resolve(["VHL"])[0]], ["google_patents"],
+                  Config(), 2))
+        h = (out / "report.html").read_text()
+        assert "warhead" in h and "WO2026215237A1" in h
+        rj = json.loads((out / "results.json").read_text())["results"]
+        assert any(x.get("extra", {}).get("warhead_e3") == ["VHL"] for x in rj)
+
+
+def test_scan_patents_limit_and_offswitch():
+    from e3miner import runner
+    from e3miner.models import Record, PATENT
+    from e3miner.sources import Config
+    recs = [Record(f"P{i}", f"https://patents.google.com/patent/WO{i}/en",
+                   "google_patents", PATENT, "VHL", patent_number=f"WO{i}") for i in range(5)]
+    for i, r in enumerate(recs):
+        r.score = float(i)                       # WO4 highest score
+    http = _FakeHttp(_PATENT_HTML)
+    runner.scan_patents(http, recs, {"VHL"}, limit=2)
+    assert len(http.calls) == 2                   # only the top-2 by score fetched
+    assert http.calls[0].endswith("WO4/en")
+    # scan_patents defaults to off in Config (no behaviour change for normal runs)
+    assert Config().scan_patents == 0
+
+
+def test_surechembl_ucid():
+    from e3miner.surechembl import ucid, patent_url
+    assert ucid("US10787443B2") == "US-10787443-B2"
+    assert ucid("WO2019107993A1") == "WO-2019107993-A1"
+    assert ucid("CN113292658B") == "CN-113292658-B"
+    assert ucid("not-a-patent") == ""
+    assert patent_url("US10787443B2") == "https://www.surechembl.org/patent/US-10787443-B2"
+
+
+def test_warhead_substructure_newgen_cores():
+    """The VHL warhead set includes new-generation C2-heteroaryl 4-hydroxy-
+    pyrrolidine (1-HBD) cores: all valid SMILES, and a representative new-gen
+    engager is a substructure of at least one of them (so it is pulled), while a
+    classic VH032 ligand is still covered by the classic cores."""
+    from rdkit import Chem
+    from rdkit import RDLogger
+    RDLogger.DisableLog("rdApp.*")
+    from e3miner.warheads import WARHEAD_SUBSTRUCTURE
+    cores = [Chem.MolFromSmiles(s) for s in WARHEAD_SUBSTRUCTURE["VHL"]]
+    assert all(c is not None for c in cores)                 # every core parses
+    newgen = Chem.MolFromSmiles("CC(=O)N1CC(O)CC1c1cscn1")   # 1-HBD thiazolyl engager
+    vh032 = Chem.MolFromSmiles(
+        "CC(=O)N[C@H](C(=O)N1C[C@H](O)C[C@H]1C(=O)NCc1ccc(-c2scnc2C)cc1)C(C)(C)C")
+    assert any(newgen.HasSubstructMatch(c) for c in cores)   # new-gen is pulled
+    assert any(vh032.HasSubstructMatch(c) for c in cores)    # classic still pulled
+    # and the precise detector still agrees on the new-gen chemotype
+    from e3miner import chem
+    e3, tier, _ = chem.recruiter_detail("CC(=O)N1CC(O)CC1c1cscn1")
+    assert e3 == "VHL" and tier == "generalized"
+
+
+class _FakeSure:
+    """Fake SureChEMBL REST layer for the discovery source: POST /search/structure
+    returns chemical ids; GET /search/documents_for_structures returns the docs
+    mapped to the single chemical id requested."""
+
+    def __init__(self, ids=None, docs_by_id=None, by_smiles=None, chem_by_id=None):
+        self.ids = list(ids or [])
+        self.docs_by_id = docs_by_id or {}
+        self.by_smiles = by_smiles            # {smiles: (ids, total)} overrides ids/total
+        self.chem_by_id = chem_by_id or {}    # {str(id): chemical record} for /chemical/id
+        self.structure_queries = []
+        self.resolved = []
+        self.chem_lookups = []                # batches passed to /chemical/id
+
+    def json(self, url, params=None, method="GET", json_body=None, **k):
+        if url.endswith("/search/structure"):
+            self.structure_queries.append(json_body)
+            if self.by_smiles is not None:
+                ids, total = self.by_smiles.get(json_body["struct"], ([], 0))
+                return {"chemical_ids": list(ids), "total": total}
+            return {"chemical_ids": list(self.ids), "total": len(self.ids)}
+        if url.endswith("/search/documents_for_structures"):
+            cid = None
+            for key, val in (params or []):
+                if key == "chemicalIds":
+                    cid = int(val)
+            self.resolved.append(cid)
+            docs = self.docs_by_id.get(cid, [])
+            return {"numFound": len(docs), "docs": docs}
+        if url.endswith("/chemical/id"):
+            ids = []
+            for key, val in (params or []):
+                if key == "ids":
+                    ids = [x for x in val.split(",") if x]
+            self.chem_lookups.append(ids)
+            return [self.chem_by_id[i] for i in ids if i in self.chem_by_id]
+        return {}
+
+
+_STAT6_DOC = {"ucid": "WO-2026215237-A1", "pd": 20261029,
+              "ttl_en": ["HETEROCYCLIC DERIVATIVE AND USE THEREOF"],
+              "pa": ["ALMIRALL SA", "UNIV DUNDEE"]}
+_OLD_DOC = {"ucid": "WO-2018170250-A1", "pd": 20180920,
+            "ttl_en": ["BRD4 degrader"], "pa": ["SOME CO"]}
+
+
+def test_warhead_discovery():
+    """SureChEMBL substructure discovery surfaces a warhead-bearing patent that
+    names no ligase in a searchable field, newest first, flagged for review."""
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["VHL"])[0]
+    # highest chemical id is the recently-indexed STAT6 compound
+    http = _FakeSure(ids=[101, 42506729],
+                     docs_by_id={42506729: [_STAT6_DOC, _OLD_DOC], 101: [_OLD_DOC]})
+    recs = disc.discover(http, [lig], Config(discover_warheads=5))
+    # structure search ran once per VHL warhead core; highest id resolved first
+    assert http.structure_queries and http.structure_queries[0]["struct_search_type"] == "substructure"
+    assert http.resolved[0] == 42506729
+    assert [r.patent_number for r in recs][0] == "WO2026215237A1"       # newest first
+    r = recs[0]
+    assert r.kind == PATENT and r.ligase == "VHL" and r.source == "surechembl_structure"
+    assert r.role == "handle" and r.extra["warhead_substructure_e3"] == "VHL"
+    assert r.extra["warhead_e3"] == ["VHL"]
+    assert "surechembl.org/patent/WO-2026215237-A1" in r.url
+    assert r.venue == "ALMIRALL SA"
+    # no duplicate patents
+    assert len(recs) == len({x.patent_number for x in recs})
+
+
+def test_warhead_discovery_since_and_offswitch():
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["VHL"])[0]
+    http = _FakeSure(ids=[42506729], docs_by_id={42506729: [_STAT6_DOC, _OLD_DOC]})
+    # since-filter drops the 2018 patent, keeps the 2026 one
+    recs = disc.discover(http, [lig], Config(discover_warheads=5, since=2024))
+    assert [r.patent_number for r in recs] == ["WO2026215237A1"]
+    # off by default -> no network touched at all
+    http2 = _FakeSure(ids=[1], docs_by_id={})
+    assert disc.discover(http2, [lig], Config()) == []
+    assert http2.structure_queries == []
+
+
+def _cmpd(smiles, *, source="chembl", target="", pchembl=7.0, cid="X"):
+    from e3miner.compounds import Compound
+    return Compound(ligase="RNF213", smiles=smiles, source=source, source_url="",
+                    target=target, pchembl=pchembl, chembl_id=cid)
+
+
+def test_warhead_seed_derive():
+    """Provisional warhead cores are derived from a novel E3's own confirmed
+    direct binders: a scaffold shared by >=2 potent binders, plus any single PDB
+    co-crystal; weak binders, handle-pull compounds and 1-ring scaffolds drop out."""
+    from e3miner import warhead_seed
+    naph = warhead_seed._murcko("Cc1ccc2ccccc2c1")[0]     # naphthalene scaffold
+    quin = warhead_seed._murcko("Clc1ccc2ncccc2c1")[0]    # quinoline scaffold
+    comps = [
+        _cmpd("OC(=O)Cc1ccc2ccccc2c1", cid="A"),          # naphthylacetic, potent
+        _cmpd("OC(=O)CCc1ccc2ccccc2c1", cid="B"),         # naphthylpropanoic, potent -> cluster of 2
+        _cmpd("Clc1ccc2ncccc2c1", source="pdb", pchembl=None, cid="P"),  # PDB co-crystal, support 1
+        _cmpd("OC(=O)Cc1ccc2cc3ccccc3cc2c1", pchembl=5.0, cid="W"),  # weak (pchembl<6) -> excluded
+        _cmpd("OC(=O)CCc1ccc2ccccc2c1", target="BRD4", cid="H"),  # handle pull (target set) -> excluded
+    ]
+    cores = warhead_seed.derive_cores(comps, "RNF213", min_support=2)
+    by_smi = {c["smiles"]: c for c in cores}
+    # the two potent naphthalenes cluster and yield one MCS consensus core
+    # (reduced to the shared ring framework)
+    assert naph in by_smi and by_smi[naph]["support"] == 2
+    assert by_smi[naph]["provenance"] == "auto-mcs"
+    # the PDB co-crystal contributes its framework on its own
+    assert quin in by_smi and by_smi[quin]["provenance"] == "pdb-cocrystal"
+    # PDB co-crystal ranks first (ground truth)
+    assert cores[0]["provenance"] == "pdb-cocrystal"
+    # a different E3 with no binders here yields nothing
+    assert warhead_seed.derive_cores(comps, "VHL") == []
+    # every derived core is a usable multi-ring substructure query
+    from rdkit import Chem
+    for c in cores:
+        q = Chem.MolFromSmiles(c["smiles"])
+        assert q is not None and q.GetRingInfo().NumRings() >= 2
+
+
+def test_warhead_discovery_provisional():
+    """A novel E3 with no curated warhead still enters discovery via a provisional
+    auto-derived core, and the resulting record is tagged as provisional."""
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["RNF213"])[0]                          # custom E3, no curated warhead
+    assert disc._cores_for("RNF213") == []                # nothing curated
+    http = _FakeSure(ids=[42000001], docs_by_id={42000001: [_STAT6_DOC]})
+    prov = {"RNF213": [{"smiles": "c1ccc2ccccc2c1", "provenance": "auto-murcko", "support": 3}]}
+    recs = disc.discover(http, [lig], Config(discover_warheads=5), provisional=prov)
+    assert len(recs) == 1
+    r = recs[0]
+    assert r.extra["warhead_core_tier"] == "provisional"
+    assert r.extra["warhead_core_provenance"] == "auto-murcko"
+    assert r.role == "handle" and "provisional" in r.role_reason
+    # classify (post-merge annotate) keeps the provisional wording
+    from e3miner import role
+    role.annotate([r], {"RNF213": lig})
+    assert r.role == "handle" and "provisional auto-murcko" in r.role_reason
+
+
+def test_developability_cns_oral_ionization():
+    """CNS/oral/ionization assessment: a neutral small molecule scores well and is
+    CNS-promising; a carboxylic acid is flagged anionic and downgraded even when
+    its 4 computable axes look fine; a big flexible molecule is beyond-Ro5."""
+    from e3miner import chem
+    # neutral, small, low TPSA/HBD -> strong partial CNS MPO, promising + oral-friendly
+    p = chem.from_smiles("Cc1ccc(cc1)c1nnco1")           # small neutral heteroaromatic
+    dev = chem.developability(p, "Cc1ccc(cc1)c1nnco1")
+    assert dev["ionization"] == "neutral"
+    assert dev["cns_mpo"] >= 3.0 and dev["cns"] == "promising"
+    assert dev["oral"] == "oral-friendly"
+    # a carboxylic-acid degron mimic: numbers okay but anionic -> downgraded
+    acid = "O=C(O)CNC(=O)Cc1csc(-c2ccccc2)n1"
+    pa = chem.from_smiles(acid)
+    da = chem.developability(pa, acid)
+    assert da["ionization"] == "acid"
+    assert da["cns"] == "unlikely (anionic)"              # not promising, regardless of score
+    # a basic amine is cationic, not acidic
+    assert chem.ionization("C1CCNCC1") == "base"
+    # a big (>700 Da) molecule -> beyond Ro5, not scored as oral-friendly/unlikely
+    pb = chem.Props(mw=812.0, logp=4.0, hbd=3, hba=10, rotb=14, tpsa=160.0)
+    assert chem.oral_verdict(pb) == "beyond-Ro5 (degrader space)"
+
+
+def test_modality_flags_protac_warheads():
+    """modality_of distinguishes a standalone E3 ligand from a warhead carried in a
+    degrader (recruiter present + measured against another target) and a full
+    bifunctional."""
+    from e3miner.compounds import Compound, modality_of
+    standalone = Compound(ligase="VHL", smiles="x", source="chembl", source_url="",
+                          cls="ligand / binder")
+    assert modality_of(standalone) == "standalone E3 ligand"
+    warhead = Compound(ligase="VHL", smiles="x", source="chembl-warhead", source_url="",
+                       cls="ligand / binder", recruiter="VHL", target="BRD4")
+    assert modality_of(warhead) == "degrader warhead (vs POI)"
+    protac = Compound(ligase="VHL", smiles="x", source="chembl", source_url="",
+                      cls="PROTAC / bifunctional", recruiter="VHL", target="BRD4")
+    assert modality_of(protac) == "PROTAC / bifunctional"
+    ref = Compound(ligase="VHL", smiles="x", source="reference", source_url="",
+                   cls="ligand / binder", recruiter="VHL")
+    assert modality_of(ref) == "reference warhead"
+    patent = Compound(ligase="VHL", smiles="x", source="surechembl", source_url="",
+                      cls="ligand / binder", recruiter="VHL")
+    assert modality_of(patent) == "patent structure"
+
+
+def test_compound_bridge_from_discovery():
+    """The discovered patent's warhead-bearing extracted structures are resolved
+    to SMILES and emitted as compounds for the compound tab, flagged as having no
+    measured affinity and carrying the recruiter warhead + the patent link."""
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["VHL"])[0]
+    # one patent, matched by two extracted structures (a full degrader + a fragment)
+    chem_by_id = {
+        "42506729": {"chemical_id": "42506729",
+                     "smiles": "OC1CC(C(=O)NCc2ccc(-c3scnc3C)cc2)NC1",
+                     "name": "example 12", "mol_weight": 300.0, "hbd": 2,
+                     "inchi_key": "AAAAAAAAAAAAAA-AAAAAAAAAA-A"},
+        "101": {"chemical_id": "101", "smiles": "OC1CC(C(=O)N)NC1",
+                "name": "VHL fragment", "mol_weight": 130.0, "hbd": 3,
+                "inchi_key": "BBBBBBBBBBBBBB-BBBBBBBBBB-B"},
+    }
+    http = _FakeSure(ids=[101, 42506729],
+                     docs_by_id={42506729: [_STAT6_DOC], 101: [_STAT6_DOC]},
+                     chem_by_id=chem_by_id)
+    recs = disc.discover(http, [lig], Config(discover_warheads=5))
+    # the discovery record remembers which extracted structures matched it
+    assert recs and recs[0].extra.get("surechembl_chemical_ids")
+    cs = disc.compounds_from_discovery(http, recs)
+    assert http.chem_lookups                               # resolved via /chemical/id
+    assert cs and all(c.source == "surechembl" for c in cs)
+    assert {c.smiles for c in cs} == {v["smiles"] for v in chem_by_id.values()}
+    c = cs[0]
+    assert c.ligase == "VHL" and c.recruiter == "VHL"
+    assert c.affinity_nM is None and c.pchembl is None     # no measured data
+    assert "no measured data" in c.flags and "SureChEMBL-extracted" in c.flags
+    assert "surechembl.org/patent/WO-2026215237-A1" in c.doc_url
+    assert "surechembl.org/chemical/" in c.source_url
+    # off-switch: a run with no discovery records yields no bridged compounds
+    assert disc.compounds_from_discovery(http, []) == []
+
+
+class _FakePdbHttp:
+    """Fake RCSB layer: /query returns entry ids, /graphql returns entries with
+    their non-polymer ligands + descriptors."""
+
+    def __init__(self, ids, entries):
+        self.ids = ids
+        self.entries = entries
+
+    def json(self, url, params=None, method="GET", json_body=None, **k):
+        if "search.rcsb.org" in url:
+            return {"result_set": [{"identifier": i} for i in self.ids]}
+        if "graphql" in url:
+            return {"data": {"entries": self.entries}}
+        return {}
+
+
+def _np(comp, name, smiles, mw):
+    return {"pdbx_entity_nonpoly": {"comp_id": comp, "name": name},
+            "nonpolymer_comp": {"chem_comp": {"id": comp, "formula_weight": mw},
+                                "rcsb_chem_comp_descriptor": {"SMILES_stereo": smiles,
+                                                              "SMILES": smiles}}}
+
+
+def test_from_pdb_ligands():
+    """PDB co-crystal ligands become pdb-source Compounds with SMILES; buffers,
+    sub-150-Da fragments and duplicate comp_ids are dropped."""
+    from e3miner import compounds as cm
+    lig = resolve(["VHL"])[0]
+    thalidomide = "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1"
+    entries = [
+        {"rcsb_id": "1AAA", "rcsb_accession_info": {"initial_release_date": "2024-01-01"},
+         "nonpolymer_entities": [
+             _np("LIG", "a real ligand", thalidomide, 258.2),
+             _np("GOL", "glycerol", "OCC(O)CO", 92.1),          # buffer (IGNORE)
+             _np("TNY", "tiny fragment", "CCO", 46.0),          # < 150 Da
+             _np("NCO", "cobalt hexammine", "[NH3][Co+3]([NH3])([NH3])([NH3])([NH3])[NH3]", 161.1),  # metal
+         ]},
+        {"rcsb_id": "2BBB", "rcsb_accession_info": {"initial_release_date": "2023-01-01"},
+         "nonpolymer_entities": [_np("LIG", "a real ligand", thalidomide, 258.2)]},  # dup comp_id
+    ]
+    http = _FakePdbHttp(ids=["1AAA", "2BBB"], entries=entries)
+    out = cm.from_pdb(http, lig, max_compounds=10)
+    assert len(out) == 1                                        # one distinct organic ligand
+    assert all("Co" not in c.smiles for c in out)              # metal complex dropped
+    c = out[0]
+    assert c.source == "pdb" and c.smiles == thalidomide and c.ligase == "VHL"
+    assert c.pchembl is None and c.affinity_nM is None         # co-crystal, no measured affinity
+    assert c.inchikey                                          # properties computed
+    assert "rcsb.org/ligand/LIG" in c.source_url
+    # and such a compound is eligible as a PDB seed in warhead_seed
+    from e3miner import warhead_seed as ws
+    assert ws._is_direct_binder(c, "VHL")
+
+
+def test_discovery_gate_and_round_robin():
+    """An over-generic provisional core is dropped by the specificity gate, and
+    the remaining cores share the pool round-robin so a distinctive core is not
+    crowded out by a broad one."""
+    from e3miner import surechembl_discovery as disc
+    lig = resolve(["RNF213"])[0]                          # novel E3, provisional only
+    generic = "c1ccc(-c2nccs2)cc1"                        # phenyl-thiazole: too generic
+    specificA = "O=CN1CCC[C]2(CCN(CC(=O)O)C(=O)CO2)C1"    # distinctive core A
+    specificB = "CN1CCN(C=O)CC12CCC(=O)N(CC(=O)O)CC2"     # distinctive core B
+    docA = {"ucid": "WO-2026000001-A1", "pd": 20260101, "ttl_en": ["A"], "pa": ["ACO"]}
+    docB = {"ucid": "WO-2026000002-A1", "pd": 20260102, "ttl_en": ["B"], "pa": ["BCO"]}
+    docG = {"ucid": "WO-2026000003-A1", "pd": 20260103, "ttl_en": ["G"], "pa": ["GCO"]}
+    http = _FakeSure(
+        by_smiles={generic: ([9001], 50000),             # huge match count -> gated out
+                   specificA: ([1001], 40),
+                   specificB: ([1002], 55)},
+        docs_by_id={9001: [docG], 1001: [docA], 1002: [docB]})
+    prov = {"RNF213": [
+        {"smiles": generic, "provenance": "auto-mcs", "support": 11},
+        {"smiles": specificA, "provenance": "auto-mcs", "support": 7},
+        {"smiles": specificB, "provenance": "auto-mcs", "support": 10},
+    ]}
+    recs = disc.discover(http, [lig], Config(discover_warheads=5), provisional=prov)
+    pns = {r.patent_number for r in recs}
+    # the generic core's compound was never resolved, its patent never surfaced
+    assert 9001 not in http.resolved
+    assert "WO2026000003A1" not in pns
+    # both distinctive cores contributed (round-robin, not one crowding out the other)
+    assert "WO2026000001A1" in pns and "WO2026000002A1" in pns
+
+
+def test_warhead_discovery_classify_and_scan():
+    """A discovery record is classified 'handle' by its substructure evidence
+    (before any full-text scan), and scan_patents always scans it regardless of
+    its keyword score."""
+    from e3miner import role, runner
+    lig = resolve(["VHL"])[0]
+    r = Record("HETEROCYCLIC DERIVATIVE AND USE THEREOF",
+               "https://www.surechembl.org/patent/WO-2026215237-A1",
+               "surechembl_structure", PATENT, "VHL",
+               patent_number="WO2026215237A1",
+               extra={"warhead_substructure_e3": "VHL", "warhead_e3": ["VHL"]})
+    r.score = 0.0                                     # keyword score would exclude it
+    role.annotate([r], {"VHL": lig})
+    assert r.role == "handle" and "SureChEMBL substructure match" in r.role_reason
+    # a high-scoring decoy would normally monopolise a limit=1 scan; the discovery
+    # record is scanned anyway
+    decoy = Record("Decoy", "https://patents.google.com/patent/WOdecoy/en",
+                   "google_patents", PATENT, "VHL", patent_number="WOdecoy")
+    decoy.score = 9.0
+    http = _FakeHttp(_PATENT_HTML, by_url={"WO2026215237A1": _PATENT_HTML})
+    runner.scan_patents(http, [decoy, r], {"VHL"}, limit=1)
+    assert any("WO2026215237A1" in u for u in http.calls)
+
+
+class _FakePatentHttp:
+    """Fake layer for patent_scan: json() serves SureChEMBL get_patent/{ucid};
+    text() serves the Google-Patents fallback page."""
+
+    def __init__(self, patents=None, pages=None):
+        self.patents = patents or {}      # {ucid: get_patent dict or Exception}
+        self.pages = pages or {}          # {publication_number: html/text}
+        self.json_calls, self.text_calls = [], []
+
+    def json(self, url, params=None, method="GET", json_body=None, **k):
+        self.json_calls.append(url)
+        for uc, doc in self.patents.items():
+            if url.endswith("/get_patent/" + uc):
+                if isinstance(doc, Exception):
+                    raise doc
+                return doc
+        return {}
+
+    def text(self, url, params=None, method="GET", **k):
+        self.text_calls.append(url)
+        for pn, html in self.pages.items():
+            if pn in url:
+                return html
+        return ""
+
+
+# A SureChEMBL get_patent payload shaped like the real one (title as a list of
+# language entries; the VHL + CRBN warheads named only in the description).
+_STAT6_PATENT_DOC = {
+    "title": [{"language": "FR", "text": "DERIVE HETEROCYCLIQUE"},
+              {"language": "EN", "text": "HETEROCYCLIC DERIVATIVE AND USE THEREOF"}],
+    "abstract_text": "Compounds useful as degraders.",
+    "description": ("The invention relates to bifunctional degraders. In certain "
+                    "embodiments the E3 ligase binding moiety is a "
+                    "(2S,4R)-4-hydroxypyrrolidine-2-carboxamide bearing a "
+                    "4-methylthiazole cap, or a 2,6-dioxopiperidine (glutarimide) "
+                    "cereblon binder, optionally an isoindolinone."),
+    "claims": "1. A compound of formula (I).",
+    "parties": [{"party_type": "applicant", "name": "ALMIRALL SA"}],
+    "published_date": "2026-10-29",
+}
+
+
+def test_patent_scan_flags_vhl_crbn():
+    """patent_scan.analyze pulls the full SureChEMBL text and flags the VHL and
+    CRBN warheads named only in the description, with metadata."""
+    from e3miner import patent_scan
+    http = _FakePatentHttp(patents={"WO-2026215237-A1": _STAT6_PATENT_DOC})
+    r = patent_scan.analyze(http, "WO2026215237A1")
+    assert r["flagged"] is True
+    assert r["e3"] == ["CRBN", "VHL"]
+    assert r["text_source"] == "surechembl"
+    assert r["title"] == "HETEROCYCLIC DERIVATIVE AND USE THEREOF"   # English preferred
+    assert r["assignee"] == "ALMIRALL SA" and r["date"] == "2026-10-29"
+    labels = {(s["e3"], s["primary"]) for s in r["signatures"]}
+    assert ("VHL", True) in labels and ("CRBN", True) in labels
+    assert not http.text_calls                                       # no Google fallback needed
+
+
+def test_patent_scan_negative_no_warhead():
+    """A patent whose text names no recruiter warhead is not flagged."""
+    from e3miner import patent_scan
+    doc = {"title": [{"language": "EN", "text": "A kinase inhibitor"}],
+           "description": "A pyrazole carboxamide kinase inhibitor for oncology.",
+           "claims": "1. A compound.", "published_date": "2024-01-01"}
+    http = _FakePatentHttp(patents={"WO-2024000001-A1": doc})
+    r = patent_scan.analyze(http, "WO2024000001A1")
+    assert r["flagged"] is False and r["e3"] == [] and r["text_source"] == "surechembl"
+
+
+def test_patent_scan_google_fallback():
+    """When SureChEMBL yields no text, the Google-Patents page is used instead."""
+    from e3miner import patent_scan
+    http = _FakePatentHttp(
+        patents={"WO-2030000000-A1": {}},     # empty get_patent -> no text
+        pages={"WO2030000000A1": "<section itemprop=\"description\">a glutarimide "
+               "cereblon degrader</section>"})
+    r = patent_scan.analyze(http, "WO2030000000A1")
+    assert r["text_source"] == "google_patents"
+    assert r["flagged"] is True and r["e3"] == ["CRBN"]
+    assert http.text_calls                                           # fallback was used
+
+
+def test_patent_scan_flatten_and_analyze_many():
+    from e3miner import patent_scan
+    assert patent_scan._flat([{"text": "a"}, {"text": "b"}]) == "a b"
+    assert patent_scan._flat(None) == ""
+    http = _FakePatentHttp(patents={"WO-2026215237-A1": _STAT6_PATENT_DOC})
+    seen = []
+    out = patent_scan.analyze_many(http, ["WO2026215237A1"],
+                                   progress=lambda *a: seen.append(a))
+    assert len(out) == 1 and out[0]["e3"] == ["CRBN", "VHL"]
+    assert seen and seen[0][3] == "WO2026215237A1"
+    md = patent_scan.to_markdown(out)
+    assert "WO2026215237A1" in md and "VHL" in md and "CRBN" in md
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)

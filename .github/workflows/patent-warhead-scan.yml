@@ -1,0 +1,81 @@
+name: Patent warhead scan
+
+# Scan one or more patents for the E3 recruiter warhead(s) they disclose
+# (VHL, CRBN, MDM2, IAP), read from the patent's FULL text — catching degrader
+# patents that never name the ligase in a searchable field (e.g. the Almirall
+# STAT6 degrader WO2026215237A1, titled "HETEROCYCLIC DERIVATIVE AND USE
+# THEREOF", which is built on the classic VHL 4-hydroxypyrrolidine warhead).
+#
+# Run from the Actions tab: "Patent warhead scan" -> "Run workflow", and type the
+# patent numbers. Results: a table on the run page + a downloadable
+# "patent-warhead-scan" artifact (patents.json, summary.md).
+
+on:
+  workflow_dispatch:
+    inputs:
+      patents:
+        description: "Patent publication numbers, space- or comma-separated (e.g. 'WO2026215237A1 US10787443B2')"
+        required: true
+        default: "WO2026215237A1"
+  # Also runs the default example when the scanner changes on this branch, so it
+  # works before the workflow reaches the default branch (where the Run button lives).
+  push:
+    branches: [claude/compassionate-pasteur-jreqiq]
+    paths:
+      - "e3-binder-miner/e3miner/patent_scan.py"
+      - "e3-binder-miner/e3miner/warhead_scan.py"
+      - "e3-binder-miner/e3miner/patent_text.py"
+      - ".github/workflows/patent-warhead-scan.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patent-warhead-scan-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: e3-binder-miner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The scanner is text-only (no RDKit); it just needs the HTTP layer's `requests`.
+      - name: Install
+        run: pip install "requests>=2.31"
+
+      - name: Restore HTTP cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/e3miner
+          key: e3miner-http-${{ github.run_id }}
+          restore-keys: e3miner-http-
+
+      - name: Scan patents
+        env:
+          IN_PATENTS: ${{ inputs.patents || 'WO2026215237A1' }}
+        run: |
+          set -euo pipefail
+          out="runs/patent-scan_$(date -u +%Y-%m-%d_%H%M)"
+          echo "OUT=$out" >> "$GITHUB_ENV"
+          python -m e3miner.patent_scan $IN_PATENTS -o "$out"
+
+      - name: Job summary
+        if: always() && env.OUT != ''
+        run: cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Upload results
+        if: always() && env.OUT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: patent-warhead-scan
+          path: e3-binder-miner/${{ env.OUT }}
+          retention-days: 90

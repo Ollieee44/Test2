@@ -1,0 +1,340 @@
+"""Molecular properties and triage flags for a SMILES string.
+
+RDKit is used when installed (then every compound is scored uniformly from its
+structure); without it, properties supplied by the source (e.g. ChEMBL's own
+computed `molecule_properties`) are used and anything missing is left blank.
+Install with `pip install rdkit`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+try:
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem import Crippen, Descriptors, QED, rdMolDescriptors
+    RDLogger.DisableLog("rdApp.*")
+    HAVE_RDKIT = True
+except Exception:  # pragma: no cover - exercised only where rdkit is absent
+    HAVE_RDKIT = False
+
+# Property field names, in display order, with human labels and units.
+PROPERTIES = [
+    ("mw", "MW", "Da"), ("logp", "cLogP", ""), ("hbd", "HBD", ""),
+    ("hba", "HBA", ""), ("tpsa", "TPSA", "Å²"), ("rotb", "RotB", ""),
+    ("aromatic_rings", "ArRings", ""), ("heavy_atoms", "HeavyAt", ""),
+    ("fsp3", "Fsp3", ""), ("qed", "QED", ""), ("ro5_violations", "Ro5 viol.", ""),
+]
+PROP_KEYS = [p[0] for p in PROPERTIES]
+
+
+@dataclass
+class Props:
+    mw: float | None = None
+    logp: float | None = None
+    hbd: int | None = None
+    hba: int | None = None
+    tpsa: float | None = None
+    rotb: int | None = None
+    aromatic_rings: int | None = None
+    heavy_atoms: int | None = None
+    fsp3: float | None = None
+    qed: float | None = None
+    ro5_violations: int | None = None
+    inchikey: str = ""
+    flags: list[str] = field(default_factory=list)
+
+    def as_dict(self):
+        d = {k: getattr(self, k) for k in PROP_KEYS}
+        d["inchikey"] = self.inchikey
+        d["flags"] = self.flags
+        return d
+
+
+def _round(x, n=1):
+    return round(x, n) if x is not None else None
+
+
+def triage(p: Props) -> list[str]:
+    """Rule-of-5 / Veber / fragment (rule-of-3) / PROTAC-like flags.
+
+    These are coarse developability buckets, not pass/fail verdicts. Degrader
+    warheads and molecular glues often sit 'beyond rule of 5' by design.
+    """
+    f = []
+    mw, logp, hbd, hba = p.mw, p.logp, p.hbd, p.hba
+    rotb, tpsa = p.rotb, p.tpsa
+    if None not in (mw, logp, hbd, hba):
+        ro5 = (mw <= 500) + (logp <= 5) + (hbd <= 5) + (hba <= 10)
+        if ro5 == 4:
+            f.append("Lipinski Ro5")
+        if mw > 500 and mw <= 1000:
+            f.append("bRo5")           # beyond rule of 5 (degrader / glue space)
+        if mw > 1000:
+            f.append("large/PROTAC-like")
+        if mw <= 300 and logp <= 3 and hbd <= 3 and hba <= 3 and (rotb is None or rotb <= 3):
+            f.append("fragment (Ro3)")
+    if None not in (rotb, tpsa) and rotb <= 10 and tpsa <= 140:
+        f.append("Veber")
+    if p.qed is not None and p.qed >= 0.67:
+        f.append("high QED")
+    return f
+
+
+# Structural SMARTS for the dominant E3 handles, to recognise a molecule that
+# *contains* a known recruiter warhead (i.e. it is a PROTAC/conjugate built on
+# that handle, not a fresh ligand). Detectors are TIERED by how much they assume:
+#   canonical    the handle exactly as first published (VH032, thalidomide, ...)
+#   generalized  the minimal conserved E3-contact pharmacophore, so later-
+#                generation analogues of the same warhead still match.
+# This tiering is deliberate: keying only on the canonical ligand silently misses
+# novel-but-real warheads. The classic VHL ligand is a 4-hydroxyproline-2-
+# *carboxamide* (2 H-bond donors), but newer VHL engagers replace the C2
+# carboxamide with a C2 heteroaryl and keep only the hydroxyl (1 HBD) — the
+# generalized "N-acyl-4-hydroxypyrrolidine" core catches both. Likewise newer
+# cereblon binders attach through the glutarimide *nitrogen* rather than C3.
+# Each entry: (display name, E3 ligase key recruited, SMARTS, tier).
+_HANDLE_DEFS = [
+    ("VHL (hydroxyproline-2-carboxamide)", "VHL",
+     "[OX2H]C1C[CH](N(C1)C=O)C(=O)N", "canonical"),
+    ("VHL (4-hydroxypyrrolidine core)", "VHL",
+     "[OX2H][CH]1C[CH]([#6])N([CX3]=[OX1])C1", "generalized"),
+    ("cereblon (phthalimide-glutarimide)", "CRBN",
+     "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1", "canonical"),
+    ("cereblon (isoindolinone-glutarimide)", "CRBN",
+     "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1", "canonical"),
+    ("cereblon (N-linked glutarimide)", "CRBN",
+     "O=C1CCCC(=O)N1[!#1]", "generalized"),
+    ("cereblon (C3-substituted glutarimide)", "CRBN",
+     "O=C1CCC([!#1])C(=O)N1", "generalized"),
+]
+_HANDLE_SMARTS = None
+
+
+def _handle_smarts():
+    global _HANDLE_SMARTS
+    if _HANDLE_SMARTS is None and HAVE_RDKIT:
+        _HANDLE_SMARTS = []
+        for name, e3, smt, tier in _HANDLE_DEFS:
+            m = Chem.MolFromSmarts(smt)
+            if m is not None:
+                _HANDLE_SMARTS.append((name, e3, m, tier))
+    return _HANDLE_SMARTS or []
+
+
+def recruiter_detail(smiles: str) -> tuple[str, str, str]:
+    """(E3 key, tier, handle name) of the recruiter warhead contained in the
+    molecule, or ('', '', '') if none is recognised. The tier ('canonical' /
+    'generalized') lets callers treat a generalized-only match as a flag for
+    manual confirmation rather than a certainty."""
+    if not (HAVE_RDKIT and smiles):
+        return ("", "", "")
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return ("", "", "")
+    for name, e3, pat, tier in _handle_smarts():
+        if m.HasSubstructMatch(pat):
+            return (e3, tier, name)
+    return ("", "", "")
+
+
+def contained_handle(smiles: str) -> str:
+    """Name of a known E3 recruiter warhead contained in the molecule, if any."""
+    return recruiter_detail(smiles)[2]
+
+
+def recruiter_e3(smiles: str) -> str:
+    """E3 ligase key of a recruiter warhead contained in the molecule, e.g.
+    'VHL' or 'CRBN', or '' if none is recognised. This is what lets a molecule
+    whose primary target is something else still be surfaced as E3-relevant
+    chemistry (it carries, say, a VHL warhead)."""
+    return recruiter_detail(smiles)[0]
+
+
+# ---- ionization state (the axis CNS MPO needs but RDKit descriptors don't give) ----
+# A carboxylic acid / tetrazole / acyl-sulfonamide is anionic at pH 7.4; a basic
+# aliphatic amine is cationic. Ionization dominates passive BBB permeability and is
+# exactly what the 4-axis partial CNS MPO below cannot see, so it is reported
+# alongside the score rather than folded into it.
+_ACID_SMARTS = ["[CX3](=O)[OX2H1]", "[CX3](=O)[OX1-]",          # carboxylic acid / carboxylate
+                "c1[nH]nnn1", "c1n[nH]nn1",                      # tetrazole
+                "[SX4](=O)(=O)[NH1][CX3]=O"]                     # acyl sulfonamide
+_BASE_SMARTS = ["[NX3;H2,H1,H0;!$(NC=O);!$(N=*);!$(N-C=[!#6;!#1]);"
+                "!$(Nc);!$(NS(=O)=O);!$([N+]);!$(N-[OX1,OX2])]"]  # ionizable aliphatic amine
+_ION_PATS = None
+
+
+def _ion_pats():
+    global _ION_PATS
+    if _ION_PATS is None and HAVE_RDKIT:
+        _ION_PATS = ([Chem.MolFromSmarts(s) for s in _ACID_SMARTS],
+                     [Chem.MolFromSmarts(s) for s in _BASE_SMARTS])
+    return _ION_PATS
+
+
+def ionization(smiles: str) -> str:
+    """Predominant ionization at physiological pH from substructure:
+    'acid' (anionic), 'base' (cationic), 'zwitterion', 'neutral', or '' if
+    unknown / no RDKit. Coarse — it detects the presence of an ionizable group,
+    not a measured pKa."""
+    pats = _ion_pats()
+    if not pats or not smiles:
+        return ""
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return ""
+    acids, bases = pats
+    has_acid = any(a is not None and m.HasSubstructMatch(a) for a in acids)
+    has_base = any(b is not None and m.HasSubstructMatch(b) for b in bases)
+    if has_acid and has_base:
+        return "zwitterion"
+    if has_acid:
+        return "acid"
+    if has_base:
+        return "base"
+    return "neutral"
+
+
+def _ramp(x, good, bad):
+    """CNS MPO desirability ramp: 1.0 at the 'good' edge, 0.0 past 'bad', linear
+    between. Direction is inferred from which edge is larger."""
+    if x is None:
+        return None
+    if good < bad:                                      # lower is better
+        return 1.0 if x <= good else (0.0 if x >= bad else (bad - x) / (bad - good))
+    return 1.0 if x >= good else (0.0 if x <= bad else (x - bad) / (good - bad))
+
+
+def _tpsa_hump(t):
+    if t is None:
+        return None
+    if t <= 20 or t >= 120:
+        return 0.0
+    if 40 <= t <= 90:
+        return 1.0
+    return (t - 20) / 20.0 if t < 40 else (120 - t) / 30.0
+
+
+def cns_mpo(p: Props):
+    """Partial Pfizer CNS MPO (Wager et al., ACS Chem Neurosci 2016), 0-4.
+
+    Only 4 of the 6 axes are computable from structure here -- MW, cLogP, TPSA and
+    HBD. The other two (cLogD7.4 and most-basic pKa) need a pKa model we don't
+    have, so this is a 0-4 partial, NOT the usual 0-6 score; read it together with
+    the reported ionization state (an acid or basic amine is where the missing
+    axes bite). >=3.0 of 4 is encouraging."""
+    axes = [_ramp(p.mw, 360, 500), _ramp(p.logp, 3, 5),
+            _tpsa_hump(p.tpsa), _ramp(p.hbd, 0.5, 3.5)]
+    vals = [v for v in axes if v is not None]
+    return round(sum(vals), 2) if vals else None
+
+
+def cns_verdict(score, ion: str) -> str:
+    """One-word CNS-penetration potential from the partial MPO and ionization.
+    An anionic (acid/zwitterion) molecule is downgraded regardless of score: a
+    carboxylate at pH 7.4 is a core passive-permeability / efflux liability that
+    the 4 computable axes flatter."""
+    if score is None:
+        return ""
+    if ion in ("acid", "zwitterion"):
+        return "unlikely (anionic)"
+    if score >= 3.5:
+        return "promising"
+    if score >= 3.0:
+        return "borderline"
+    return "unlikely"
+
+
+def oral_verdict(p: Props) -> str:
+    """Coarse oral-absorption potential from Lipinski Ro5 + Veber. Degrader-sized
+    matter (MW > ~700) is called out as beyond-Ro5 rather than scored, since it
+    plays by different (often still orally dosed) rules."""
+    mw, logp, hbd, hba, rotb, tpsa = p.mw, p.logp, p.hbd, p.hba, p.rotb, p.tpsa
+    if mw is None or logp is None or hbd is None or hba is None:
+        return ""
+    if mw > 700:
+        return "beyond-Ro5 (degrader space)"
+    ro5v = (mw > 500) + (logp > 5) + (hbd > 5) + (hba > 10)
+    veber = (rotb is None or rotb <= 10) and (tpsa is None or tpsa <= 140)
+    if ro5v <= 1 and veber:
+        return "oral-friendly"
+    if ro5v <= 2:
+        return "oral-borderline"
+    return "oral-unlikely"
+
+
+def developability(p: Props, smiles: str = "") -> dict:
+    """Bundle the CNS / oral / ionization assessment for one compound."""
+    ion = ionization(smiles)
+    score = cns_mpo(p)
+    return {"ionization": ion, "cns_mpo": score,
+            "cns": cns_verdict(score, ion), "oral": oral_verdict(p)}
+
+
+def classify_compound(p: Props, smiles: str = "", assay_type: str = "", name: str = "") -> tuple[str, list[str]]:
+    """Coarse modality class for a measured binder, plus notes.
+
+    Returns (cls, notes) where cls is one of:
+      'PROTAC / bifunctional'  large, flexible, two-headed degrader
+      'molecular glue?'        small, rigid-ish, from a degradation/functional readout
+      'fragment'               rule-of-3 fragment
+      'ligand / binder'        a conventional E3 ligand / small-molecule binder
+      'unknown'                not enough data
+    """
+    notes = []
+    handle = contained_handle(smiles)
+    if handle:
+        notes.append(f"contains {handle} warhead")
+    mw, rotb, hba = p.mw, p.rotb, p.hba
+    if mw is None:
+        return "unknown", notes
+    # PROTAC / bifunctional: big and flexible, usually two binding heads + linker
+    if mw >= 700 and (rotb is None or rotb >= 9 or (hba is not None and hba >= 8)):
+        return "PROTAC / bifunctional", notes
+    if mw >= 900:
+        return "PROTAC / bifunctional", notes
+    if "fragment (Ro3)" in (p.flags or []) or (mw <= 300 and (rotb is None or rotb <= 3)):
+        return "fragment", notes
+    # small molecule scored only in a functional/degradation assay → possible glue
+    if assay_type == "F" and mw <= 600:
+        notes.append("functional/degradation assay")
+        return "molecular glue?", notes
+    return "ligand / binder", notes
+
+
+def from_smiles(smiles: str, fallback: dict | None = None) -> Props:
+    """Compute properties from a SMILES. `fallback` supplies source-provided
+    values (e.g. ChEMBL molecule_properties) used when RDKit is unavailable."""
+    p = Props()
+    if HAVE_RDKIT and smiles:
+        m = Chem.MolFromSmiles(smiles)
+        if m is not None:
+            p.mw = _round(Descriptors.MolWt(m))
+            p.logp = _round(Crippen.MolLogP(m), 2)
+            p.hbd = rdMolDescriptors.CalcNumHBD(m)
+            p.hba = rdMolDescriptors.CalcNumHBA(m)
+            p.tpsa = _round(rdMolDescriptors.CalcTPSA(m))
+            p.rotb = rdMolDescriptors.CalcNumRotatableBonds(m)
+            p.aromatic_rings = rdMolDescriptors.CalcNumAromaticRings(m)
+            p.heavy_atoms = m.GetNumHeavyAtoms()
+            p.fsp3 = _round(rdMolDescriptors.CalcFractionCSP3(m), 2)
+            try:
+                p.qed = _round(QED.qed(m), 2)
+            except Exception:
+                pass
+            p.ro5_violations = sum([p.mw > 500, p.logp > 5, p.hbd > 5, p.hba > 10])
+            try:
+                p.inchikey = Chem.MolToInchiKey(m)
+            except Exception:
+                p.inchikey = ""
+            p.flags = triage(p)
+            return p
+    # No RDKit (or unparseable SMILES): take whatever the source gave us.
+    fb = fallback or {}
+    for k in PROP_KEYS:
+        v = fb.get(k)
+        if v not in (None, ""):
+            setattr(p, k, float(v) if k in ("mw", "logp", "tpsa", "fsp3", "qed") else int(float(v)))
+    p.inchikey = fb.get("inchikey", "")
+    p.flags = triage(p)
+    return p

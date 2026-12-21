@@ -1,0 +1,318 @@
+# e3-binder-miner
+
+Mines patents, journal articles, preprints, conference abstracts and posters,
+structures, bioactivity databases, clinical trials and press releases for
+**binders of E3 ubiquitin ligases**: small-molecule ligands, PROTAC/degrader
+handles, molecular glues, covalent recruiters and fragments. It covers TRIM21,
+NEDD4, VHL, CRBN, DCAF16, KEAP1, RNF114, FEM1B, KLHDC2 and ~60 more, plus any
+ligase you name. The output is a de-duplicated, relevance-ranked list of **links
+to every source**.
+
+## Quick start
+
+```bash
+cd e3-binder-miner
+pip install -r requirements.txt          # requests (+ beautifulsoup4, rdkit: optional)
+python -m e3miner -l TRIM21 -l NEDD4 -l VHL
+open runs/<date>_TRIM21-NEDD4-VHL/report.html
+```
+
+Every run writes four files:
+
+| file | what |
+|---|---|
+| `report.html` | Self-contained, filterable and sortable table (ligase, source type, miner, min score, free text), with a per-source coverage table and one-click "browse" links that reproduce each search on Europe PMC, PubMed, Google Patents, Google Scholar, PDB and ChEMBL. Exports a filtered CSV. |
+| `links.md` | Every link grouped by ligase, then by source type. |
+| `results.csv` | One row per unique source: title, URL, DOI/PMID/patent number, date, venue/assignee, score, which miners found it, and extra links (PDF, full text, ChEMBL report card ...). |
+| `results.json` | The same, plus the run metadata and coverage log. |
+
+## What gets searched
+
+| miner | covers | notes |
+|---|---|---|
+| `europepmc` | MEDLINE + PMC full text, **preprints** (bioRxiv, medRxiv, ChemRxiv, Research Square), **patents** (EPO/WIPO), meeting abstracts | cursor-paged, up to `--max` |
+| `pubmed` | PubMed / MEDLINE | `NCBI_API_KEY` optional |
+| `openalex` | ~250M works, incl. **conference abstracts** (e.g. AACR/ACS supplements), theses, book chapters | no key needed for ≤10k results/ligase; `OPENALEX_API_KEY` optional |
+| `semanticscholar` | Semantic Scholar bulk search | `S2_API_KEY` recommended (otherwise rate limited) |
+| `google_patents` | **Worldwide patents** (US, EP, WO, CN, JP, KR, AU ...) | ligase named in **claims** + binder/degrader term; PDF link included |
+| `chembl` | Every paper/patent with **measured activity** against the ligase, its complexes or ternary (PPI) targets | compound + activity counts per document |
+| `bindingdb` | Curated **affinities** (Ki/Kd/IC50) grouped by source | best affinity + example SMILES |
+| `pdb` | RCSB **structures** of the ligase with a bound small molecule (ions/additives ignored) | with ligand IDs and citation link |
+| `zenodo` | **Posters**, slide decks, datasets | |
+| `figshare` | **Posters**, presentations, journal supplementary data (ACS, RSC, T&F ...) | title-filtered (figshare ignores boolean queries) |
+| `clinicaltrials` | ClinicalTrials.gov trials naming the ligase with degrader/glue terms | |
+| `news` | **Press releases & news**: PR Newswire search, Google News RSS, Bing News RSS | |
+
+Search logic per ligase: *(any ligase synonym)* AND *(ligand OR binder OR inhibitor OR PROTAC OR degrader OR "molecular glue" OR "small molecule" OR recruiter OR handle)*,
+in title/abstract (or claims for patents). Add `--extended-terms` to also use
+covalent, fragment, DEL, chemical probe, peptide, co-crystal and similar terms. Use `--broad` to search
+full text: more recall and more noise.
+
+Each hit gets a 0–10 **relevance score**. It goes up when the ligase is named in
+the title, with binder/degrader vocabulary, for structured (PDB/ChEMBL/BindingDB)
+evidence, and when several independent sources found the same item. The HTML
+report hides results below 3 by default; move the slider to see everything.
+
+## Run it on GitHub (no install)
+
+The workflow `.github/workflows/e3-binder-miner.yml` runs the miner on GitHub Actions:
+
+1. Open the repository's **Actions** tab, then **E3 binder miner**, then **Run workflow**.
+2. Enter ligases (e.g. `TRIM21 NEDD4 VHL`, or `all`), plus any options: sources,
+   earliest year, max results, extra synonyms, broad / extended terms.
+3. When the run finishes, its page shows a summary with the top 15 links per ligase.
+   Download the **e3-binder-results** artifact (kept 90 days) for `report.html`,
+   `links.md`, `results.csv` and `results.json`.
+   Tick *commit_results* to also save them in the repository under `e3-binder-miner/runs/`.
+
+Optional API keys go under *Settings → Secrets and variables → Actions*:
+`NCBI_API_KEY`, `S2_API_KEY`, `OPENALEX_API_KEY`. Uncomment the `schedule:`
+block in the workflow for an automatic weekly refresh. The HTTP cache carries
+over between runs, so repeat searches are quick.
+
+## Sample output
+
+`sample_output/TRIM21_NEDD4_VHL/` holds a full run from 2026-12-15 (all 12 miners, `--max 500`): 7,053 raw hits became 5,009 unique sources, 1,205 of them scoring ≥6. Open `report.html` in a browser.
+
+## Is the ligase the *target*, or just a *handle*?
+
+A big source of noise, especially for VHL and CRBN: most hits that mention them
+are PROTACs that merely *use* the ligase as a recruiting handle to degrade some
+other protein, or patents that name it only in a boilerplate list of E3 ligases
+("the E3 ligase binding moiety may be selected from VHL, cereblon, MDM2, TRIM21,
+NEDD4 ..."). Neither is a binder *of* the ligase.
+
+Every document is therefore tagged with the ligase's **role**:
+
+| role | meaning | default |
+|---|---|---|
+| `target` | the ligase itself is bound / inhibited / co-crystallised, or a ligand/glue *for it* is being discovered | shown |
+| `unclear` | not enough signal either way | shown |
+| `handle` (shown as **recruiter**) | the ligase is used to degrade another named target — i.e. the document discloses *this E3's recruiter warhead* embedded in a degrader (a VHL-based PROTAC of BRD4) | shown, ranked below targets |
+| `list` | the ligase is named only in a generic enumeration of E3 ligases, not exemplified | **hidden** |
+
+The classifier is a transparent keyword heuristic over title + abstract/snippet
+(see `e3miner/role.py`); each tag carries a one-line reason (hover the chip, or
+the `role_reason` column in the CSV). Structured sources (ChEMBL, BindingDB, PDB)
+are always `target` — they only list a document when something was measured or
+solved against the ligase.
+
+**Recruiters are shown, not hidden.** A degrader against another protein still
+carries this E3's recruiter warhead, which is exactly the chemistry an E3-binder
+hunter wants — so the default report view shows `target` + `unclear` + `handle`
+(tagged **recruiter &lt;E3&gt;**) and hides only the boilerplate `list`. The report's
+**role** dropdown (*Targets + recruiters* · *Targets only* · *Hide recruiters &
+boilerplate* · *Show all* · *Recruiters only* · *Boilerplate list only*) and the
+`--role` flag control it:
+
+```bash
+python -m e3miner -l VHL                      # targets + recruiters shown, boilerplate list hidden
+python -m e3miner -l VHL --role target        # write only target-role hits
+python -m e3miner -l VHL --role not-handle    # drop handle+list, keep target+unclear
+```
+
+Because it is a heuristic, it is tuned to be cautious: genuinely ambiguous
+papers stay `unclear` (and visible) rather than being wrongly dropped.
+
+## Compound-level triage (SMILES + properties)
+
+For every compound you also get, beyond the properties below:
+
+- **Assay type** — whether the affinity comes from a direct *binding* assay
+  (Kd/Ki, SPR/FP/ITC/TR-FRET) or a *functional*/cell-based readout. An IC50 from
+  a functional assay is not a direct binding constant, so this matters; hover the
+  Assay chip in the report for the full assay description.
+- **Class** — a modality flag distinguishing a conventional **ligand / binder**
+  of the E3 from a **PROTAC / bifunctional** degrader (which merely uses the E3 as
+  a handle), a **fragment**, or a possible **molecular glue**. This is the
+  compound-level version of the target-vs-handle logic: a big two-headed degrader
+  is flagged so you can separate genuine E3 ligands from PROTACs that happen to
+  bind the E3 through a known recruiter. Where RDKit recognises a known recruiter
+  warhead (an IMiD/cereblon or VHL hydroxyproline substructure) it is noted.
+- **Recruiter** — the E3 whose recruiter warhead the molecule *contains*
+  (`VHL`, `CRBN`, …), detected by substructure. Filter on it to pull out
+  warhead-bearing chemistry.
+- **Measured vs** — for cross-target warhead hits (below), the protein (POI) the
+  activity was actually measured against.
+
+The report's Compounds tab has dropdown filters for class, assay and recruiter,
+plus min–max range filters on every property column, so you can, e.g., show only
+`ligand / binder` compounds measured in a `binding` assay, or every VHL-warhead
+molecule with HBD ≤ 1.
+
+### Recruiter warheads: reference anchors + cross-target capture
+
+Because an E3 recruiter warhead is useful chemistry *wherever* it appears, two
+extra streams feed the compound table:
+
+- **Curated reference anchors** — the canonical recruiters (VH032, VH298,
+  thalidomide, lenalidomide, pomalidomide, LCL161, nutlin-3, milademetan), with
+  ChEMBL-sourced SMILES, are always present for whichever E3 you search (rows
+  marked ★, `source=reference`, class *recruiter warhead*), so the known warhead
+  set and its properties are one filter away.
+- **Cross-target warhead compounds** — a ChEMBL *substructure* search for each
+  E3's warhead surfaces degraders that carry it but were measured against **some
+  other target** (a VHL PROTAC tested against the estrogen receptor, BRD4, …).
+  The target-keyed pull never sees these, yet they are exactly the warhead
+  chemistry a binder hunter wants. Each hit has real activity data
+  (binding / functional / ADME), is tagged with its recruiter and the **Measured
+  vs** target, and the 25 strongest per E3 are kept (`source=chembl-warhead`).
+  Note the dual limitation: structures with *structured activity data* only exist
+  once a compound is curated into ChEMBL, so a brand-new patent's PROTACs appear
+  here only after curation (there is no public API that returns a fresh patent's
+  compounds *with* assay data).
+
+
+Alongside the document links, each run extracts the **individual binders** with a
+known structure and builds a second, property-filterable table. Sources:
+**ChEMBL** (measured Ki/Kd/IC50/EC50 with canonical SMILES) and **BindingDB**
+(measured affinities). Compounds are de-duplicated by InChIKey across sources,
+keeping the strongest measured affinity and merging the source links.
+
+For every compound you get its **SMILES**, strongest **affinity**, and computed
+properties: MW, cLogP, HBD, HBA, TPSA, rotatable bonds, aromatic rings, heavy
+atoms, Fsp3, QED and Lipinski Ro5 violations — plus coarse **triage flags**:
+
+| flag | meaning |
+|---|---|
+| `Lipinski Ro5` | passes all four of MW ≤ 500, cLogP ≤ 5, HBD ≤ 5, HBA ≤ 10 |
+| `Veber` | rotatable bonds ≤ 10 and TPSA ≤ 140 |
+| `fragment (Ro3)` | rule-of-3: MW ≤ 300, cLogP ≤ 3, HBD/HBA/RotB ≤ 3 |
+| `bRo5` | beyond rule of 5 (MW 500–1000) — typical degrader / glue space |
+| `large/PROTAC-like` | MW > 1000 |
+| `high QED` | QED ≥ 0.67 |
+
+The flags are developability buckets, not pass/fail: degrader warheads and
+molecular glues often sit beyond the rule of 5 by design.
+
+Properties are computed with **RDKit** when it is installed (uniform, from the
+structure); without it they fall back to ChEMBL's own precomputed values and
+some fields are left blank. RDKit is in `requirements.txt` (optional) and
+installs as a plain wheel. The results land in `compounds.csv` / `compounds.json`
+and in the **Compounds & properties** tab of `report.html`, where you can filter
+by ligase, triage flag, maximum affinity, MW and cLogP ranges, minimum QED, and
+a SMILES / InChIKey / ChEMBL-id substring, then sort by any column and export the
+filtered set. Skip this step with `--no-compounds`.
+
+## Usage
+
+```bash
+python -m e3miner --list                                  # ligase catalogue + miners
+python -m e3miner -l all --since 2018 --max 300           # whole catalogue
+python -m e3miner -l TRIM21 --sources google_patents,europepmc --broad
+python -m e3miner -l KLHDC2 --extended-terms --min-score 4
+python -m e3miner -l RNF213 --term mysterin --term RNF213 # any ligase not in the catalogue
+```
+
+| option | default | |
+|---|---|---|
+| `-l/--ligase` | | key, gene or synonym (repeatable), or `all` |
+| `--term` | | extra synonym(s) for a single ligase |
+| `--sources` | `default` | comma list, `default` or `all` |
+| `--since YEAR` | none | earliest publication / priority year |
+| `--max N` | 500 | results per source per ligase |
+| `--broad` | off | full-text instead of title/abstract/claims |
+| `--extended-terms` | off | wider binder vocabulary |
+| `--min-score` | 0 | drop low-relevance hits from the outputs |
+| `--no-compounds` | off | skip SMILES / property extraction |
+| `--role` | any | `target` / `not-handle` to filter out handle & boilerplate-list hits |
+| `--cache DIR` | `~/.cache/e3miner` | HTTP cache (7 days); re-runs are fast |
+
+Ligases and synonyms live in `e3miner/ligases.py`. Ambiguous names are
+written in a disambiguated form (e.g. `"CHIP E3"`, `"ITCH ubiquitin"`).
+
+## Adding a source
+
+Create `e3miner/sources/<name>.py` with `NAME`, `DESCRIPTION`, `DEFAULT` and
+`search(http, ligase, cfg)` that yields `Record`s, then add it to `ALL` in
+`e3miner/sources/__init__.py`. The shared `Http` client handles throttling,
+retries and caching.
+
+## Scan a specific patent for its E3 warhead
+
+`python -m e3miner.patent_scan` answers the inverse question to the miner: given
+one or more **patent publication numbers**, which E3-ligase recruiter warhead(s)
+does each one actually disclose? This is the step that confirms a degrader patent
+which never names the ligase in a searchable field — its title, abstract and
+claims are about the *target*, and the VHL/CRBN warhead lives only in the
+description and examples.
+
+```bash
+python -m e3miner.patent_scan WO2026215237A1                 # the Almirall STAT6 degrader
+python -m e3miner.patent_scan WO2026215237A1 US10787443B2    # several at once
+python -m e3miner.patent_scan WO2026215237A1 -o runs/scan    # also write patents.json + summary.md
+```
+
+```
+⚠ WO2026215237A1   warhead E3: CRBN/VHL   [surechembl, 2959991 chars]  HETEROCYCLIC DERIVATIVE AND USE THEREOF
+       - CRBN: glutarimide / 2,6-dioxopiperidine (primary)
+       - VHL:  hydroxyproline / 4-hydroxypyrrolidine core (primary)
+⚠ WO2025179036A1   warhead E3: KLHDC2     [surechembl, 29954 chars]  1,2,3-TRIAZOLE BINDING COMPOUNDS FOR KLHDC2 ...
+       - KLHDC2: KLHDC2 ligase named (primary)
+       - KLHDC2: diglycine C-degron mimetic (corroborating) (corroborating)
+```
+
+**How it works.** It fetches the patent's *full text* — primarily from SureChEMBL's
+`get_patent` API (the complete description, where the warhead sits), falling back
+to the Google Patents page — then runs the OCR/obfuscation-tolerant warhead
+name-fragment scanner (`warhead_scan`). A warhead is a conserved pharmacophore
+that leaves a short, conserved name fragment (`hydroxypyrrolidin`,
+`dioxopiperidin`, `isoindolin`, …), and short fragments survive the character-level
+garbling that defeats whole-name reconstruction. No structure reconstruction and no
+RDKit are needed, so it is cheap and deterministic.
+
+For the **emerging E3s** (KLHDC2, DCAF1, DCAF15, DCAF16, RNF114) there is usually
+no single conserved warhead fragment — their recruiters are structurally diverse —
+so those are matched by the *named ligase* and *named recruiter ligands* instead,
+on a second, digit-preserving text stream. That stream is what keeps `DCAF1`,
+`DCAF15` and `DCAF16` distinct (and `KLHDC2` apart from KLHDC3/10): the main
+fragment scanner strips digits so that OCR noise like `piperidiiie 2 ,6 dione`
+still matches, which would otherwise collapse every `DCAF*` to one token. Named
+ligand codes such as `OICR-8268`, `AMPTX-1` and `E7820` survive the
+digit-preserving stream but not the fragment one.
+
+Every hit is a **flag for manual verification**, not a structural verdict — the
+scanner is deliberately tuned not to miss an important VHL/CRBN patent, so it
+tolerates some false positives. A *primary* signature (the E3-contact core, the
+named ligase, or a named ligand) is strong on its own; a *corroborating* one only
+supports it (e.g. the KLHDC2 diglycine C-degron motif, which also occurs in
+ordinary biochemistry prose, needs the named-ligase hit to raise a flag). It
+covers VHL, CRBN, MDM2, IAP, KLHDC2, DCAF1, DCAF15, DCAF16 and RNF114 today;
+absence of a flag means none of those name-signatures were found, not that the
+patent is warhead-free.
+
+Run it on GitHub with no install: Actions tab → **Patent warhead scan** → *Run
+workflow*, type the patent numbers, and read the table in the run summary (or
+download the `patent-warhead-scan` artifact).
+
+## Patent chemistry via SureChEMBL
+
+Every patent hit carries a link to its **SureChEMBL** page (EBI), which lists the
+chemical structures SureChEMBL extracted from that patent's text and images —
+including compounds that never reach ChEMBL or BindingDB. This is the most
+reliable way to get at patent chemistry: SureChEMBL's public API does not
+currently support relevance-ranked target search (results come back date-sorted)
+or per-patent compound extraction (its LeadMine endpoint returns errors), so
+e3miner links to the extracted-chemistry page rather than scraping it. If you need
+patent compounds as structured data, the SureChEMBL bulk dumps
+(`ftp.ebi.ac.uk/pub/databases/chembl/SureChEMBL/`) are the route; wiring those in
+is a possible future addition.
+
+## Sources that need credentials (not built in yet)
+
+- **Lens.org** patents + scholarly (`api.lens.org`, needs a free token). It is the best
+  addition for patent families and citing literature.
+- **EPO OPS** (`ops.epo.org`, free key). Full-text claims and INPADOC families.
+- **SureChEMBL** for chemistry extracted from patents.
+- A web search API (Brave/SerpAPI/Bing Web) to catch company-hosted poster PDFs
+  (Arvinas, Kymera, C4, Monte Rosa ... investor/science pages).
+- Paywalled sources (Cortellis, Citeline, SciFinder/CAS, Reaxys) are out of scope.
+
+## Caveats
+
+- Google Patents and PR Newswire are queried via their public web endpoints,
+  throttled (≥2 s per request) and cached. Heavy use can still be rate limited.
+- GlobeNewswire and BusinessWire are not searched because their sites block automated
+  access. Google/Bing News usually surface their releases anyway.
+- Relevance scores are heuristic. Short gene names (e.g. Ro52, SPOP) also
+  hit purely biological or clinical papers; filter by score or text in the report.
