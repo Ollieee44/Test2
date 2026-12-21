@@ -12,18 +12,32 @@ name: Patent warhead scan
 # "patent-warhead-scan" artifact (patents.json, summary.md). Tick "reconstruct"
 # to also rebuild & mass-verify the example structures (slower; adds RDKit+OPSIN
 # and a reconstructions.csv to the artifact).
+#
+# Biological-activity TABLE: GitHub's Run-workflow form can't take a file upload,
+# so the job scans the e3-binder-miner/patents/ folder instead. Upload PDFs there
+# once (Add file -> Upload files in the web UI, <=25 MB each; name them so the
+# patent number shows, e.g. WO2026215237A1.pdf). Then:
+#   * leave "patents" blank to scan every uploaded PDF, or type specific numbers
+#     to scan a selection (their PDFs are paired automatically from patents/);
+#   * the "List uploaded patents" step prints what is available in the run summary;
+#   * "pdf_url" optionally fetches one more PDF from a direct link (name its patent
+#     in "patents").
 
 on:
   workflow_dispatch:
     inputs:
       patents:
-        description: "Patent publication numbers, space- or comma-separated (e.g. 'WO2026215237A1 US10787443B2')"
-        required: true
-        default: "WO2026215237A1"
+        description: "Patent numbers to scan (space/comma-separated). Blank = scan every PDF uploaded to e3-binder-miner/patents/."
+        required: false
+        default: ""
       reconstruct:
         description: "Also reconstruct & mass-verify the example structures (slower; installs RDKit + OPSIN)"
         type: boolean
         default: false
+      pdf_url:
+        description: "Optional: fetch one more PDF from a direct URL (put its patent number in 'patents')."
+        required: false
+        default: ""
   # Also runs the default example when the scanner changes on this branch, so it
   # works before the workflow reaches the default branch (where the Run button lives).
   push:
@@ -32,6 +46,7 @@ on:
       - "e3-binder-miner/e3miner/patent_scan.py"
       - "e3-binder-miner/e3miner/warhead_scan.py"
       - "e3-binder-miner/e3miner/patent_text.py"
+      - "e3-binder-miner/e3miner/patent_tables.py"
       - ".github/workflows/patent-warhead-scan.yml"
 
 permissions:
@@ -63,13 +78,46 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # The scan is text-only (just needs `requests`); --reconstruct adds RDKit+OPSIN.
+      # Optional: fetch one more PDF from a URL into patents/, named after the
+      # first patent number so folder discovery pairs it automatically.
+      - name: Fetch PDF from URL (optional)
+        if: ${{ inputs.pdf_url != '' }}
+        env:
+          PDF_URL: ${{ inputs.pdf_url }}
+          IN_PATENTS: ${{ inputs.patents }}
+        run: |
+          set -euo pipefail
+          first=$(printf '%s' "$IN_PATENTS" | tr ',' ' ' | awk '{print $1}')
+          if [ -z "$first" ]; then
+            echo "::error::put the patent number in 'patents' when using pdf_url"; exit 1
+          fi
+          mkdir -p patents
+          curl -fsSL "$PDF_URL" -o "patents/${first}.pdf"
+          echo "saved patents/${first}.pdf"
+
+      # The scan is text-only (just needs `requests`); --reconstruct adds
+      # RDKit+OPSIN; any PDF in patents/ adds pymupdf (+ tesseract for the OCR
+      # fallback on scanned tables).
       - name: Install
         run: |
           pip install "requests>=2.31"
           if [ "${{ inputs.reconstruct }}" = "true" ]; then
             pip install py2opsin "rdkit>=2023.3"
           fi
+          if ls patents/*.pdf >/dev/null 2>&1; then
+            pip install pymupdf pytesseract
+            sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr || true
+          fi
+
+      # Show which uploaded PDFs are available to scan (number <- filename).
+      - name: List uploaded patents
+        run: |
+          {
+            echo "### Patent PDFs available in \`patents/\`"
+            echo '```'
+            python -m e3miner.patent_scan --pdf-dir patents --list-pdfs || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Restore HTTP cache
         uses: actions/cache@v4
@@ -80,13 +128,14 @@ jobs:
 
       - name: Scan patents
         env:
-          IN_PATENTS: ${{ inputs.patents || 'WO2026215237A1' }}
+          IN_PATENTS: ${{ inputs.patents }}
           RECON: ${{ inputs.reconstruct && '--reconstruct' || '' }}
         run: |
           set -euo pipefail
           out="runs/patent-scan_$(date -u +%Y-%m-%d_%H%M)"
           echo "OUT=$out" >> "$GITHUB_ENV"
-          python -m e3miner.patent_scan $IN_PATENTS $RECON -o "$out"
+          # blank IN_PATENTS -> every PDF in patents/ is scanned (number <- filename)
+          python -m e3miner.patent_scan $IN_PATENTS --pdf-dir patents $RECON -o "$out"
 
       - name: Job summary
         if: always() && env.OUT != ''

@@ -52,6 +52,41 @@ _RANGE = re.compile(
     r"(?P<unit>nM|\u00b5M|\u03bcM|uM|pM|mM|%)", re.I)
 
 
+# a publication number embedded in a filename: 2-letter country + >=5 digits +
+# optional kind code, e.g. WO2026215237A1, US10787443B2, EP1234567B1.
+_PN_IN_NAME = re.compile(r"([A-Z]{2}\d{5,}[A-Z]?\d?)", re.I)
+
+
+def patent_number_from_filename(name: str) -> str | None:
+    """Best-effort publication number parsed from a PDF filename. Returns the
+    (upper-cased) number, or None when the name carries no recognisable one.
+    Tolerates prefixes/suffixes, e.g. '7ffb-WO2026215237A1_almirall.pdf'."""
+    from pathlib import Path
+    stem = re.sub(r"[^A-Za-z0-9]+", "", Path(name).stem).upper()
+    m = _PN_IN_NAME.search(stem)
+    return m.group(1).upper() if m else None
+
+
+def discover_pdfs(directory) -> list[tuple[str, str]]:
+    """List ``(patent_number, path)`` for every ``*.pdf`` in ``directory`` whose
+    filename carries a recognisable publication number, sorted by number. PDFs
+    with no parseable number are skipped. Returns [] when the directory is absent
+    or empty."""
+    from pathlib import Path
+    d = Path(directory)
+    if not d.is_dir():
+        return []
+    out = []
+    for p in sorted(d.iterdir()):
+        if p.suffix.lower() != ".pdf":
+            continue
+        pn = patent_number_from_filename(p.name)
+        if pn:
+            out.append((pn, str(p)))
+    out.sort(key=lambda t: t[0])
+    return out
+
+
 def pymupdf_available() -> bool:
     try:
         import pymupdf  # noqa: F401
