@@ -915,7 +915,8 @@ _SYNTH_PATENT = (
     "<p id='p1'>Some preamble to ignore.</p>"
     "<p id='p2'>EXAMPLE 1</p>"
     "<p id='p3'>l-metlivlpyrrolidin-2-one</p>"
-    "<p id='p4'>To a solution of the amine was added ... to give the title compound.</p>"
+    "<p id='p4'>To a solution of the amine was added ... to give the title compound. "
+    "This compound showed a DC50 of 5 nM and a Dmax = 92 %.</p>"
     "<p id='p5'>MS (m/z): 100.1 [M+H]<sup>+</sup></p>"
     "<p id='p6'>EXAMPLE 2</p>"
     "<p id='p7'>(2S,4R)-4-hydroxypyrrolidine-2-carboxamideObtained as a solid.</p>"
@@ -945,6 +946,57 @@ def test_reconstruct_text_functions():
     assert recs[0]["name"] == "l-metlivlpyrrolidin-2-one" and recs[0]["mh"] == 100.1
     assert recs[1]["mh"] is None                           # no MS line in that block
     assert rc.example_records("plain text, no <p> tags") == []
+    # inline biological activity is pulled from the block (metric/relation/value/unit),
+    # with canonical metric casing; none is invented where the text has none
+    acts = recs[0]["activity"]
+    assert {(a["metric"], a["relation"], a["value"], a["unit"]) for a in acts} == {
+        ("DC50", "=", "5", "nM"), ("Dmax", "=", "92", "%")}
+    assert rc.activity_str(acts) == "DC50=5 nM; Dmax=92 %"
+    assert recs[1]["activity"] == []
+    ex = rc.extract_activity("IC50 value < 0.3 uM; Ki of 10 nM; no DC50 here")
+    assert ("IC50", "<", "0.3", "uM") in {
+        (a["metric"], a["relation"], a["value"], a["unit"]) for a in ex}
+    assert any(a["metric"] == "Ki" and a["relation"] == "=" for a in ex)
+
+
+def test_reconstruct_exports(tmp_path):
+    """SDF / xlsx / HTML writers, each gated on its optional dependency."""
+    from e3miner import reconstruct as rc, chem
+    rows = [
+        {"patent": "WO-X", "example": "Example 1", "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+         "obs_mh": 181.0, "calc_mh": 181.05, "verified": True, "stereo_kept": False,
+         "recruiter_e3": "VHL", "mw": 180.04, "activity_str": "DC50=5 nM; Dmax=92 %"},
+        {"patent": "WO-X", "example": "Example 2", "smiles": "c1ccccc1",
+         "obs_mh": None, "calc_mh": None, "verified": False, "stereo_kept": False,
+         "recruiter_e3": "", "mw": 78.05, "activity_str": ""},
+    ]
+    # export_rows flattens [(patent, summary), ...] down to structure rows only
+    flat = rc.export_rows([("WO-X", {"results": [
+        {"example": "E1", "smiles": "C", "mw": 16.0, "verified": True},
+        {"example": "E2", "smiles": "", "mw": None},        # dropped: no SMILES
+    ]})])
+    assert len(flat) == 1 and flat[0]["patent"] == "WO-X" and flat[0]["example"] == "E1"
+
+    if chem.HAVE_RDKIT:
+        n = rc.write_sdf(rows, tmp_path / "x.sdf")
+        assert n == 2
+        sdf = (tmp_path / "x.sdf").read_text()
+        assert ">  <Activity>" in sdf and "DC50=5 nM" in sdf and ">  <SMILES>" in sdf
+        n = rc.write_html(rows, tmp_path / "x.html")
+        assert n == 2
+        html = (tmp_path / "x.html").read_text()
+        assert "<svg" in html and "DC50=5 nM" in html and "mass-verified" in html
+    try:
+        import openpyxl  # noqa: F401
+    except Exception:                                      # noqa: BLE001
+        openpyxl = None
+    if openpyxl is not None:
+        n = rc.write_xlsx(rows, tmp_path / "x.xlsx", with_images=chem.HAVE_RDKIT)
+        assert n == 2 and (tmp_path / "x.xlsx").exists()
+        wb = openpyxl.load_workbook(tmp_path / "x.xlsx")
+        ws = wb.active
+        header = [c.value for c in ws[1]]
+        assert "SMILES" in header and "activity" in header
 
 
 def test_reconstruct_end_to_end():
@@ -967,7 +1019,14 @@ def test_reconstruct_end_to_end():
 
 
 if __name__ == "__main__":
+    import inspect
+    import tempfile
+    from pathlib import Path
     for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
+        if name.startswith("test_") and callable(fn):
+            if "tmp_path" in inspect.signature(fn).parameters:
+                with tempfile.TemporaryDirectory() as d:
+                    fn(Path(d))
+            else:
+                fn()
             print("ok", name)

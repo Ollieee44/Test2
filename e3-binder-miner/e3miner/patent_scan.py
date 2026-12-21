@@ -160,8 +160,18 @@ def analyze(http, patent_number: str, reconstruct: bool = False) -> dict:
     out = {**meta, "flagged": res.get("flagged", False), "e3": res.get("e3", []),
            "signatures": sigs, "example_counts": res.get("example_counts", {})}
     if reconstruct:
-        from . import reconstruct as _recon            # lazy: optional deps
-        out["reconstruction"] = _recon.reconstruct_patent(text)
+        # the reconstruction layer is optional and best-effort: never let it take
+        # down the (deterministic) base warhead scan.
+        try:
+            from . import reconstruct as _recon        # lazy: optional deps
+            out["reconstruction"] = _recon.reconstruct_patent(text)
+        except Exception as e:                          # noqa: BLE001
+            log.warning("reconstruction failed for %s: %s", patent_number, e)
+            out["reconstruction"] = {"available": False,
+                                     "reason": f"{type(e).__name__}: {e}"[:200],
+                                     "total": 0, "parsed": 0, "mass_checkable": 0,
+                                     "mass_verified": 0, "with_activity": 0,
+                                     "results": []}
     return out
 
 
@@ -282,27 +292,30 @@ def main(argv=None) -> int:
         if a.reconstruct:
             from . import reconstruct as _recon
             import csv as _csv
-            md_parts, rows = [], []
-            for r in results:
-                rc = r.get("reconstruction")
-                if rc is None:
-                    continue
-                md_parts.append(_recon.to_markdown(rc, r.get("patent", "")))
-                for row in rc.get("results", []):
-                    if row.get("smiles"):
-                        rows.append({"patent": r.get("patent"), **{
-                            k: row.get(k) for k in
-                            ("example", "obs_mh", "calc_mh", "verified",
-                             "stereo_kept", "recruiter_e3", "smiles")}})
+            md_parts = [_recon.to_markdown(r["reconstruction"], r.get("patent", ""))
+                        for r in results if r.get("reconstruction") is not None]
             if md_parts:
                 summary_md += "\n\n" + "\n".join(md_parts)
+            rows = _recon.export_rows(
+                [(r.get("patent", ""), r["reconstruction"]) for r in results
+                 if r.get("reconstruction") is not None])
+            cols = ["patent", "example", "obs_mh", "calc_mh", "verified",
+                    "stereo_kept", "recruiter_e3", "mw", "activity_str", "smiles"]
             with (out / "reconstructions.csv").open("w", newline="", encoding="utf-8") as fh:
-                w = _csv.DictWriter(fh, fieldnames=["patent", "example", "obs_mh",
-                                                    "calc_mh", "verified", "stereo_kept",
-                                                    "recruiter_e3", "smiles"])
+                w = _csv.DictWriter(fh, fieldnames=cols)
                 w.writeheader()
-                w.writerows(rows)
+                w.writerows({k: row.get(k) for k in cols} for row in rows)
             print(f"wrote {out / 'reconstructions.csv'} ({len(rows)} structures)")
+            # richer exports for downstream software (optional deps; don't fail the scan)
+            for label, fn, fname in (
+                    ("SDF", _recon.write_sdf, "reconstructions.sdf"),
+                    ("Excel", _recon.write_xlsx, "reconstructions.xlsx"),
+                    ("HTML viewer", _recon.write_html, "reconstructions.html")):
+                try:
+                    n = fn(rows, out / fname)
+                    print(f"wrote {out / fname} ({n} structures)")
+                except Exception as e:                      # noqa: BLE001
+                    print(f"  ({label} not written: {type(e).__name__}: {e})")
         (out / "summary.md").write_text(summary_md, encoding="utf-8")
         print(f"\nwrote {out / 'patents.json'} and {out / 'summary.md'}")
     return 0

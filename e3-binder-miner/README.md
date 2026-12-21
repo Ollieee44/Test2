@@ -304,9 +304,26 @@ The mass match is the **trust gate**: a structure is reported *verified* only wh
 it parses *and* its mass matches; stereo doesn't change the formula, so an
 irreparably mangled descriptor is stripped and the correct constitution is still
 recovered. Each verified SMILES is then profiled through `chem.py` (properties,
-recruiter warhead, triage). Output: a table in `summary.md` and a
-`reconstructions.csv` (patent, example, obs/calc `[M+H]+`, verified, recruiter,
-SMILES).
+recruiter warhead, triage).
+
+**Biological activity** written *inline* in an example's body text (`IC50`, `EC50`,
+`DC50`, `Dmax`, `Kd`, `Ki`, … with a value and unit) is pulled alongside the
+structure and carried into every output. Note that many degrader patents render
+their potency **table as an image**, which the text feed does not capture — the
+extractor reports only what is written in the text, and invents nothing where
+there is none (so an image-only patent shows no activity here).
+
+**Outputs** (under `-o DIR`): a table in `summary.md`; `reconstructions.csv`
+(patent, example, obs/calc `[M+H]+`, verified, recruiter, MW, activity, SMILES);
+`reconstructions.sdf` — an **SD file** with every field as an SD tag (incl.
+`SMILES` and `Activity`), for direct import into RDKit, KNIME, DataWarrior,
+ChemDraw, Vortex, etc.; `reconstructions.xlsx` — an **Excel** sheet with a 2D
+depiction thumbnail per row plus all data and SMILES; and
+`reconstructions.html` — a self-contained **interactive viewer** (a grid of 2D
+depictions with a live text filter, verified-only toggle and MW sort; no server,
+no external assets — just open it in a browser). The SDF and HTML need RDKit and
+the xlsx needs openpyxl; if an extra is missing that one file is skipped with a
+note and the rest are still written.
 
 This is an **optional** layer: it needs the extras OPSIN (`pip install py2opsin`,
 which also needs Java) and RDKit. Without them the scan still runs and
