@@ -104,6 +104,56 @@ def ocr_available() -> bool:
         return False
 
 
+# patent furniture (running headers / bare page numbers) that interrupts a name
+# where it wraps across a page break
+_FURNITURE = re.compile(
+    r"(?m)^\s*(?:WO\s*20\d{2}/\d+|PCT/\w+\d{4}/\d+|\d{1,4})\s*$")
+_EX_HEAD_PDF = re.compile(r"(?im)^\s*Example\s+(\d+)\s*$")
+# a name ends where synthesis prose / analytics / the next header begins
+_NAME_END = re.compile(
+    r"(?i)(?:^|\n)\s*(?:To a |To an |A solution|A mixture|Step\s*\d|MS\b|"
+    r"[0-9.]+\s*\(|1H[\s-]*NMR|Prep-?\s*HPLC|SFC\b|Obtained|Prepared|"
+    r"The title|Following|Intermediate|Instrument|Column|Mobile phase|"
+    r"Example\s+\d)")
+
+
+def example_names_from_pdf(pdf_path: str) -> dict[int, str]:
+    """Read the PDF *text layer* and return ``{example_number: name}`` — the
+    (still possibly OCR-mangled) chemical name that follows each ``Example N``
+    header, de-hyphenated across line and page breaks. A second, independent text
+    source for reconstruction; empty when PyMuPDF is unavailable or the PDF has no
+    text layer. The longest candidate wins when a number heads more than one block
+    (a definition plus a later characterisation re-run)."""
+    if not pymupdf_available():
+        return {}
+    import pymupdf
+    try:
+        doc = pymupdf.open(pdf_path)
+    except Exception as e:                              # noqa: BLE001
+        log.debug("pymupdf open %s failed: %s", pdf_path, e)
+        return {}
+    try:
+        text = "\n".join(doc[i].get_text() for i in range(doc.page_count))
+    finally:
+        doc.close()
+    out: dict[int, str] = {}
+    for m in _EX_HEAD_PDF.finditer(text):
+        num = int(m.group(1))
+        tail = text[m.end():m.end() + 1600]
+        end = _NAME_END.search(tail)
+        chunk = tail[:end.start()] if end else tail[:400]
+        chunk = _FURNITURE.sub(" ", chunk)
+        # join a soft hyphenation (word split across lines: "dihy-\ndropyrimidine")
+        # but keep a real locant hyphen that happens to fall at a line end
+        # ("pyrrolidine-\n2-carboxamide"); remaining newlines become spaces, which
+        # deobfuscate() collapses out of the (space-free) systematic name.
+        chunk = re.sub(r"-\n(?=[A-Za-z])", "", chunk).replace("\n", " ")
+        name = chunk.strip()
+        if len(name) > len(out.get(num, "")):
+            out[num] = name
+    return out
+
+
 def _norm_metric(s: str) -> str:
     s = re.sub(r"\s+", "", s).upper().replace("DCSO", "DC50")
     return {"DC50": "DC50", "IC50": "IC50", "EC50": "EC50", "DMAX": "Dmax",

@@ -370,7 +370,13 @@ def _analyse(smiles: str) -> dict:
         return {}
 
 
-def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None) -> dict:
+def _example_number(label: str) -> int | None:
+    m = re.search(r"(\d+)", label or "")
+    return int(m.group(1)) if m else None
+
+
+def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None,
+                       pdf_names: dict | None = None) -> dict:
     """Reconstruct the EXAMPLE structures in ``text``. Returns a summary dict:
 
       available       whether OPSIN+RDKit were usable (else reason is set)
@@ -380,15 +386,35 @@ def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None
       mass_checkable  records that had a reported [M+H]+ and parsed
       mass_verified   of those, how many matched the patent's mass
       with_activity   records with inline biological activity parsed from text
+      sources         {source: count} of which text source won each structure
       results         per-record dicts (example, obs_mh, calc_mh, verified,
-                      stereo_kept, smiles, activity, + chem profile when analyse)
+                      stereo_kept, smiles, source, activity, + chem profile)
+
+    ``pdf_names`` optionally maps an EXAMPLE number to its name as read from the
+    PDF text layer (a second, independent OCR). It is used as a fallback source:
+    where the primary (SureChEMBL) name fails to parse or mass-verify, the PDF
+    name is tried, and any EXAMPLE the primary feed missed entirely is added. The
+    PDF text of this family is often cleaner on pages the HTML OCR mangled.
     """
+    pdf_names = {int(k): v for k, v in (pdf_names or {}).items()}
     recs = example_records(text)
+    sc_by = {}
+    order = []
+    for r in recs:
+        n = _example_number(r["example"])
+        if n is None:
+            continue
+        sc_by[n] = r
+        order.append(n)
+    for n in sorted(pdf_names):                 # EXAMPLEs the primary feed lacked
+        if n not in sc_by:
+            order.append(n)
     if limit:
-        recs = recs[:limit]
-    summary = {"available": True, "total": len(recs), "parsed": 0,
+        order = order[:limit]
+
+    summary = {"available": True, "total": len(order), "parsed": 0,
                "mass_checkable": 0, "mass_verified": 0, "with_activity": 0,
-               "results": []}
+               "sources": {}, "results": []}
     if not (opsin_available() and rdkit_available()):
         missing = [n for n, ok in (("py2opsin/OPSIN", opsin_available()),
                                    ("rdkit", rdkit_available())) if not ok]
@@ -397,26 +423,49 @@ def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None
                              + ", ".join(missing) + " (pip install py2opsin rdkit; "
                              "OPSIN also needs Java)")
         return summary
-    for r in recs:
-        smi, cleaned, stereo = name_to_smiles(r["name"])
-        acts = r.get("activity") or []
+
+    def _try(name, mh):
+        smi, cleaned, stereo = name_to_smiles(name)
+        verified, calc = (False, None)
+        if smi and mh is not None:
+            verified, calc = mass_check(mh, smi)
+        score = 2 if verified else (1 if smi else 0)
+        return {"smi": smi or "", "cleaned": cleaned, "stereo": bool(smi) and stereo,
+                "verified": verified, "calc": calc, "score": score}
+
+    for n in order:
+        sc = sc_by.get(n)
+        label = sc["example"] if sc else f"EXAMPLE {n}"
+        mh = sc["mh"] if sc else None
+        acts = (sc.get("activity") if sc else None) or []
+        # primary source first; only reach for the PDF when it didn't verify
+        best, src = None, ""
+        if sc:
+            best, src = _try(sc["name"], mh), "surechembl"
+        if (best is None or best["score"] < 2) and n in pdf_names:
+            alt = _try(pdf_names[n], mh)
+            if best is None or alt["score"] > best["score"]:
+                best, src = alt, "pdf"
+        if best is None:
+            best, src = {"smi": "", "cleaned": "", "stereo": False,
+                         "verified": False, "calc": None, "score": 0}, ""
+
         if acts:
             summary["with_activity"] += 1
-        row = {"example": r["example"], "obs_mh": r["mh"], "smiles": smi or "",
-               "cleaned_name": cleaned, "stereo_kept": bool(smi) and stereo,
-               "calc_mh": None, "verified": False,
+        row = {"example": label, "obs_mh": mh, "smiles": best["smi"],
+               "cleaned_name": best["cleaned"], "stereo_kept": best["stereo"],
+               "calc_mh": best["calc"], "verified": best["verified"],
+               "source": src if best["smi"] else "",
                "activity": acts, "activity_str": activity_str(acts)}
-        if smi:
+        if best["smi"]:
             summary["parsed"] += 1
-            if r["mh"] is not None:
+            summary["sources"][src] = summary["sources"].get(src, 0) + 1
+            if mh is not None:
                 summary["mass_checkable"] += 1
-                ok, calc = mass_check(r["mh"], smi)
-                row["calc_mh"] = calc
-                row["verified"] = ok
-                if ok:
+                if best["verified"]:
                     summary["mass_verified"] += 1
             if analyse:
-                row.update(_analyse(smi))
+                row.update(_analyse(best["smi"]))
         summary["results"].append(row)
     return summary
 
@@ -428,10 +477,13 @@ def to_markdown(summary: dict, patent: str = "") -> str:
     if not summary.get("available"):
         out += [f"_Not run: {summary.get('reason', 'unavailable')}._", ""]
         return "\n".join(out)
+    src = summary.get("sources") or {}
+    src_note = (" · sources " + ", ".join(f"{k} {v}" for k, v in sorted(src.items()))
+                if src else "")
     out += [f"{summary['total']} examples · reconstructed **{summary['parsed']}** · "
             f"mass-verified **{summary['mass_verified']}/{summary['mass_checkable']}** "
             f"with a reported mass · **{summary.get('with_activity', 0)}** with inline "
-            "activity.", "",
+            f"activity{src_note}.", "",
             "| Example | obs [M+H]+ | calc [M+H]+ | verified | recruiter | activity | SMILES |",
             "|---|---|---|---|---|---|---|"]
     for r in summary["results"]:
@@ -448,9 +500,9 @@ def to_markdown(summary: dict, patent: str = "") -> str:
 # ------------------------------------------------------- exports (SDF/xlsx/HTML) ----
 
 # the per-structure fields carried into every export
-_EXPORT_FIELDS = ["patent", "example", "smiles", "obs_mh", "calc_mh", "verified",
-                  "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
-                  "mw", "logp", "hbd", "hba", "tpsa", "activity_str",
+_EXPORT_FIELDS = ["patent", "example", "smiles", "source", "obs_mh", "calc_mh",
+                  "verified", "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
+                  "mw", "logp", "hba", "hbd", "tpsa", "activity_str",
                   "activity_category"]
 
 
@@ -464,14 +516,14 @@ def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
                 continue
             row = {"patent": patent, "example": r.get("example", ""),
                    "smiles": r["smiles"]}
-            for k in ("obs_mh", "calc_mh", "verified", "stereo_kept", "recruiter_e3",
-                      "warhead", "warhead_tier", "mw", "logp", "hbd", "hba", "tpsa",
-                      "activity_str", "activity_category"):
+            for k in ("source", "obs_mh", "calc_mh", "verified", "stereo_kept",
+                      "recruiter_e3", "warhead", "warhead_tier", "mw", "logp", "hbd",
+                      "hba", "tpsa", "activity_str", "activity_category"):
                 row[k] = r.get(k)
             row["verified"] = bool(row.get("verified"))
             row["stereo_kept"] = bool(row.get("stereo_kept"))
-            for k in ("recruiter_e3", "warhead", "warhead_tier", "activity_str",
-                      "activity_category"):
+            for k in ("source", "recruiter_e3", "warhead", "warhead_tier",
+                      "activity_str", "activity_category"):
                 row[k] = row.get(k) or ""
             rows.append(row)
     return rows
@@ -492,7 +544,7 @@ def write_sdf(rows: list[dict], path) -> int:
             _sd_names = {"activity_str": "Activity", "activity_category": "ActivityCategory",
                          "recruiter_e3": "recruiter", "warhead": "warhead",
                          "warhead_tier": "warhead_tier"}
-            for k in ("patent", "example", "obs_mh", "calc_mh", "verified",
+            for k in ("patent", "example", "source", "obs_mh", "calc_mh", "verified",
                       "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
                       "mw", "logp", "hbd", "hba", "tpsa", "activity_str",
                       "activity_category"):
@@ -617,20 +669,23 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         actbadge = (f'<span class="grade g{_html.escape(cat)}">grade {_html.escape(cat)}</span>'
                     if cat else "")
         whbadge = (f'<span class="wh">{_html.escape(whlabel)}</span>' if whlabel else "")
+        source = (r.get("source") or "").strip()
+        srcbadge = (f'<span class="src">{_html.escape(source)}</span>' if source else "")
         hay = _html.escape(" ".join(str(r.get(k, "")) for k in
                                     ("patent", "example", "recruiter_e3", "warhead",
                                      "warhead_tier", "activity_str", "activity_category",
-                                     "smiles")).lower())
+                                     "source", "smiles")).lower())
         cards.append(
             f'<div class="card" data-hay="{hay}" '
             f'data-mw="{mw}" data-logp="{logp}" data-hbd="{hbd}" '
             f'data-hba="{hba}" data-tpsa="{tpsa}" '
             f'data-wh="{_html.escape(whlabel)}" data-cat="{_html.escape(cat)}" '
+            f'data-src="{_html.escape(source)}" '
             f'data-ver="{1 if r.get("verified") else 0}">'
             f'<div class="svg">{svg}</div>'
             f'<div class="meta">{meta}</div>'
             f'<div class="badges"><span class="badge {"ok" if r.get("verified") else "no"}">{v}</span>'
-            f'{whbadge}{actbadge}</div>'
+            f'{whbadge}{actbadge}{srcbadge}</div>'
             + (f'<div class="props">{props}</div>' if props else "")
             + (f'<div class="act">{act}</div>' if act else "")
             + f'<input class="smi" readonly value="{_html.escape(r["smiles"])}">'
@@ -688,9 +743,10 @@ _HTML_TMPL = """<!DOCTYPE html>
  .meta{font-size:.82rem;opacity:.8}
  .props{font:12px ui-monospace,monospace;opacity:.85}
  .badges{display:flex;gap:.35rem;flex-wrap:wrap}
- .badge,.grade,.wh{font-size:.7rem;font-weight:600;padding:.1rem .5rem;border-radius:999px}
+ .badge,.grade,.wh,.src{font-size:.7rem;font-weight:600;padding:.1rem .5rem;border-radius:999px}
  .badge.ok{background:#d8f5de;color:#136a2e}.badge.no{background:#f0e6c8;color:#6a4e13}
  .wh{background:#e2e8ff;color:#2a3a8c}
+ .src{background:#eceff1;color:#555;text-transform:uppercase;font-size:.62rem;letter-spacing:.03em}
  .grade{background:#eee;color:#444}
  .grade.gA{background:#d8f5de;color:#136a2e}.grade.gB{background:#e8f3cf;color:#4a6a13}
  .grade.gC{background:#fdeccd;color:#8a5a13}.grade.gD{background:#f7dada;color:#8a2020}

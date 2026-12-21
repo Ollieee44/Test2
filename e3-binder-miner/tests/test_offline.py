@@ -1074,6 +1074,56 @@ def test_reconstruct_end_to_end():
         assert s["available"] is False and s["total"] == 2 and "reason" in s
 
 
+def test_reconstruct_pdf_fallback():
+    """The PDF text layer is a second source: it rescues a primary name that
+    fails to parse, and adds EXAMPLEs the primary feed never had. Gated on deps."""
+    from e3miner import reconstruct as rc, chem
+    if not (rc.opsin_available() and chem.HAVE_RDKIT):
+        return
+    # EXAMPLE 1's primary (SureChEMBL) name is unparseable junk; EXAMPLE 3 is a
+    # clean primary name; EXAMPLE 2 exists only in the PDF.
+    text = ("<p>EXAMPLE 1</p><p>qzzx-not-a-molecule-999</p>"
+            "<p>EXAMPLE 3</p><p>toluene</p>")
+    pdf_names = {1: "benzene", 2: "aniline"}
+    s = rc.reconstruct_patent(text, analyse=False, pdf_names=pdf_names)
+    by = {r["example"]: r for r in s["results"]}
+    assert s["total"] == 3                                   # 1, 3 (primary) + 2 (PDF-only)
+    assert by["EXAMPLE 1"]["smiles"] and by["EXAMPLE 1"]["source"] == "pdf"   # rescued
+    assert by["EXAMPLE 3"]["smiles"] and by["EXAMPLE 3"]["source"] == "surechembl"
+    assert "EXAMPLE 2" in by and by["EXAMPLE 2"]["source"] == "pdf"           # added
+    assert s["sources"].get("pdf", 0) == 2 and s["sources"].get("surechembl", 0) == 1
+    # a verified primary short-circuits the PDF fallback (not tried when it wins)
+    s2 = rc.reconstruct_patent("<p>EXAMPLE 5</p><p>benzene</p>", analyse=False,
+                               pdf_names={5: "pyridine"})
+    assert next(r for r in s2["results"] if r["example"] == "EXAMPLE 5")["source"] \
+        == "surechembl"
+
+
+def test_example_names_from_pdf(tmp_path):
+    """Pull EXAMPLE names from a PDF text layer: boundary at the synthesis prose,
+    soft-hyphen word-wrap joined, real locant hyphen kept. Gated on PyMuPDF."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        return
+    import pymupdf
+    doc = pymupdf.open()
+    pg = doc.new_page()
+    # a soft word-wrap ("dihy-\ndropyrimidine") and a locant hyphen at a line end
+    pg.insert_text((54, 72),
+                   "Example 7\n1-(4-methylphenyl)dihy-\ndropyrimidine-\n"
+                   "2-carboxamide\nTo a solution of X in Y ...")
+    p = tmp_path / "mini.pdf"
+    doc.save(str(p)); doc.close()
+    names = pt.example_names_from_pdf(str(p))
+    assert 7 in names
+    assert "dihydropyrimidine" in names[7]            # soft hyphen joined
+    assert "pyrimidine2" not in names[7]              # locant hyphen NOT swallowed
+    assert "To a solution" not in names[7]            # prose boundary respected
+    # through the normal cleanup the locant hyphen survives (space is collapsed)
+    from e3miner import reconstruct as rc
+    assert "pyrimidine-2-carboxamide" in rc.deobfuscate(rc.extract_name(names[7]))
+
+
 def test_patent_tables_text_functions():
     """Legend parsing + activity labelling (no PDF needed)."""
     from e3miner import patent_tables as pt

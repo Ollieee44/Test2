@@ -37,8 +37,10 @@ True)``) additionally rebuilds the EXAMPLE structures from their obfuscated name
 and mass-verifies each against the patent's reported [M+H]+ -- see
 ``reconstruct.py``. It needs the optional extras OPSIN (``py2opsin``, + Java) and
 RDKit; without them the scan still runs and reconstruction reports itself as not
-available. Yield is bounded by source OCR quality (~1 example in 6 on the
-SureChEMBL text of WO2026215237A1), and the mass check is the trust gate.
+available. Yield is bounded by source OCR quality, and the mass check is the trust
+gate. With ``--pdf`` the PDF's own text layer is used as an independent second
+source: it rescues names the HTML OCR mangled and adds EXAMPLEs the feed missed (on
+WO2026215237A1, 234 reconstructed from SureChEMBL alone, 281 combined with the PDF).
 """
 
 from __future__ import annotations
@@ -192,7 +194,16 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
         # down the (deterministic) base warhead scan.
         try:
             from . import reconstruct as _recon        # lazy: optional deps
-            out["reconstruction"] = _recon.reconstruct_patent(text)
+            pdf_names = {}
+            if pdf:
+                # the PDF text layer is a second, independent source: it rescues
+                # names the HTML OCR mangled and adds EXAMPLEs the feed missed.
+                try:
+                    from . import patent_tables
+                    pdf_names = patent_tables.example_names_from_pdf(pdf)
+                except Exception as e:                  # noqa: BLE001
+                    log.warning("PDF name extraction failed for %s: %s", patent_number, e)
+            out["reconstruction"] = _recon.reconstruct_patent(text, pdf_names=pdf_names)
         except Exception as e:                          # noqa: BLE001
             log.warning("reconstruction failed for %s: %s", patent_number, e)
             out["reconstruction"] = {"available": False,

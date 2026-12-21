@@ -332,22 +332,30 @@ note and the rest are still written.
 This is an **optional** layer: it needs the extras OPSIN (`pip install py2opsin`,
 which also needs Java) and RDKit. Without them the scan still runs and
 reconstruction reports itself as not available. Yield is bounded by the quality of
-the source full text — on the SureChEMBL OCR of the STAT6 patent it reconstructs
-**234 of 387** examples (every example's full name is now extracted, after the name
-paragraph is de-duplicated against its later MS/NMR re-run and bracket balance is
-*repaired* rather than truncated), and about **86%** of those that carry a checkable
-mass match it, with the rest left flagged *unverified* rather than passed off as
-confirmed (several of the "mismatches" are the patent's own 2+ charge states or
-fragment ions, not wrong structures). The remainder fail on irreducible OCR damage
-in the source text (misplaced parentheses, garbled tokens); a cleaner full-text
-source would recover more still.
+the source full text — on the SureChEMBL OCR of the STAT6 patent alone it
+reconstructs **234 of 387** examples (every example's full name is extracted, after
+the name paragraph is de-duplicated against its later MS/NMR re-run and bracket
+balance is *repaired* rather than truncated), and about **86%** of those that carry
+a checkable mass match it, with the rest left flagged *unverified* rather than
+passed off as confirmed (several of the "mismatches" are the patent's own 2+ charge
+states or fragment ions, not wrong structures).
+
+**Second source — the PDF text layer.** Pass `--pdf` (below) and the PDF's own text
+layer is used as an independent second OCR: where the SureChEMBL name fails to parse
+or verify, the PDF name is tried, and any EXAMPLE the HTML feed missed entirely is
+added. On the STAT6 patent this lifts the total to **281 structures across 471
+examples** (the PDF rescues ~28 mangled names and surfaces 84 examples absent from
+the HTML feed). Each structure records which source won it (`source` column / card
+badge). The remainder fail on irreducible OCR damage common to both sources
+(misplaced parentheses, garbled tokens).
 
 ### Biological-activity table from the PDF (`--pdf`)
 
-Degrader patents usually publish their per-example potency as a **table** that the
-plain-text feeds drop (it is a page image, or the layout is lost when the PDF is
-linearised). Point `--pdf` at the patent's PDF and `patent_tables.py` reads that
-table straight from the document:
+Point `--pdf` at the patent's PDF and it is used two ways: as the **second
+reconstruction source** above, and to read the **per-example potency table** that
+the plain-text feeds drop (it is a page image, or the layout is lost when the PDF is
+linearised). `patent_tables.py` reads both the example names and the table straight
+from the document:
 
 ```bash
 python -m e3miner.patent_scan WO2026215237A1 --pdf WO2026215237A1.pdf --reconstruct -o runs/scan
