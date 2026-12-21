@@ -217,6 +217,19 @@ def test_recruiter_tiers_and_new_generation():
     nlinked_crbn = "O=C1CCCC(=O)N1c1ccc(F)cc1"
     e3, tier, _ = chem.recruiter_detail(nlinked_crbn)
     assert e3 == "CRBN" and tier == "generalized", (e3, tier)
+    # new-generation VHL with a *tertiary* carbinol (4-hydroxy-4-methyl
+    # pyrrolidine, as in some recent STAT6-degrader examples): the [CX4] ring-carbon
+    # pattern must catch it where the older [CH] pattern silently dropped it.
+    tert_vhl = "CC(=O)N1CC(O)(C)CC1c1cscn1"
+    e3, tier, _ = chem.recruiter_detail(tert_vhl)
+    assert e3 == "VHL" and tier == "generalized", (e3, tier)
+    # newer CRBN warhead: an N-aryl dihydrouracil (glutarimide replacement) ->
+    # recognised as CRBN, where a glutarimide-only SMARTS set saw nothing
+    dhu_crbn = "O=C1CCN(c2ccc(C)cc2)C(=O)N1"
+    e3, tier, _ = chem.recruiter_detail(dhu_crbn)
+    assert e3 == "CRBN" and tier == "generalized", (e3, tier)
+    # an unsaturated uracil is a different motif and must not trip the DHU handle
+    assert chem.recruiter_e3("O=C1C=CN(c2ccccc2)C(=O)N1") == ""
     # a bare, unsubstituted glutarimide is NOT a recruiter flag (needs a handle)
     assert chem.recruiter_e3("O=C1CCCC(=O)N1") == ""
     # a plain 3-hydroxypyrrolidine must not read as VHL
