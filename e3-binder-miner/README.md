@@ -285,6 +285,37 @@ Run it on GitHub with no install: Actions tab → **Patent warhead scan** → *R
 workflow*, type the patent numbers, and read the table in the run summary (or
 download the `patent-warhead-scan` artifact).
 
+### Reconstruct the example structures (`--reconstruct`)
+
+The scan above only *flags* which warhead a patent names. `--reconstruct` goes a
+step further and rebuilds the actual EXAMPLE **structures** from their (obfuscated)
+names, then **mass-verifies** each against the patent's own reported `[M+H]+`:
+
+```bash
+python -m e3miner.patent_scan WO2026215237A1 --reconstruct -o runs/scan
+```
+
+Degrader patents publish examples as OCR-degraded / obfuscated IUPAC names
+(`metlivl`→methyl, `plienvl`→phenyl, `l`→1, `|4.3-c|`→[4,3-c], italic `/f`→H, the
+amide-N locant written `7V-`/`A-`, mangled stereodescriptors, …). `reconstruct.py`
+reverses those systematic tactics, hands the cleaned name to **OPSIN** (name →
+SMILES), recomputes `[M+H]+` with **RDKit**, and compares it to the patent's value.
+The mass match is the **trust gate**: a structure is reported *verified* only when
+it parses *and* its mass matches; stereo doesn't change the formula, so an
+irreparably mangled descriptor is stripped and the correct constitution is still
+recovered. Each verified SMILES is then profiled through `chem.py` (properties,
+recruiter warhead, triage). Output: a table in `summary.md` and a
+`reconstructions.csv` (patent, example, obs/calc `[M+H]+`, verified, recruiter,
+SMILES).
+
+This is an **optional** layer: it needs the extras OPSIN (`pip install py2opsin`,
+which also needs Java) and RDKit. Without them the scan still runs and
+reconstruction reports itself as not available. Yield is bounded by the quality of
+the source full text — on the SureChEMBL OCR of the STAT6 patent it reconstructs
+about one example in six, and in that run **every** reconstruction that had a
+checkable mass matched it (no false structures). A cleaner full-text source would
+recover more.
+
 ## Patent chemistry via SureChEMBL
 
 Every patent hit carries a link to its **SureChEMBL** page (EBI), which lists the

@@ -903,6 +903,61 @@ def test_patent_scan_flatten_and_analyze_many():
     assert "WO2026215237A1" in md and "VHL" in md and "CRBN" in md
 
 
+_SYNTH_PATENT = (
+    "<p id='p1'>Some preamble to ignore.</p>"
+    "<p id='p2'>EXAMPLE 1</p>"
+    "<p id='p3'>l-metlivlpyrrolidin-2-one</p>"
+    "<p id='p4'>To a solution of the amine was added ... to give the title compound.</p>"
+    "<p id='p5'>MS (m/z): 100.1 [M+H]<sup>+</sup></p>"
+    "<p id='p6'>EXAMPLE 2</p>"
+    "<p id='p7'>(2S,4R)-4-hydroxypyrrolidine-2-carboxamideObtained as a solid.</p>"
+)
+
+
+def test_reconstruct_text_functions():
+    """Pure-stdlib de-obfuscation + record extraction (no OPSIN/RDKit needed)."""
+    from e3miner import reconstruct as rc
+    # the systematic OCR tactics are reversed
+    assert "methyl" in rc.deobfuscate("metlivl")          # ligature tli->th, v->y
+    assert "phenyl" in rc.deobfuscate("plienvl")          # pli->ph, v->y
+    assert rc.deobfuscate("4-hydroxy-7V-(1-phenyl)") == "4-hydroxy-N-(1-phenyl)"
+    assert rc.deobfuscate("4-hydroxy-A-(1-oxoethyl)") == "4-hydroxy-N-(1-oxoethyl)"
+    assert "[4,3-c]" in rc.deobfuscate("pyrazolo|4.3-c|pyridine")
+    assert "2,4(1H,3H)-dione" in rc.deobfuscate("pyrimidine-2,4(l/f,3//)-dione")
+    # stereo stripping keeps real substituents, drops (even mangled) descriptors
+    assert rc.strip_stereo("(2S,4R)-N-(4-cyanophenyl)amine") == "N-(4-cyanophenyl)amine"
+    assert rc.strip_stereo("(1s,4S)-4-methylcyclohexane") == "4-methylcyclohexane"
+    # boilerplate is trimmed off the name
+    assert rc.extract_name("foo-2-one Obtained as a solid") == "foo-2-one"
+    # bracket balancing
+    assert rc._balance("foo(bar)baz)tail") == "foo(bar)baz"
+    # EXAMPLE records are pulled with their name + last reported [M+H]+
+    recs = rc.example_records(_SYNTH_PATENT)
+    assert [r["example"] for r in recs] == ["EXAMPLE 1", "EXAMPLE 2"]
+    assert recs[0]["name"] == "l-metlivlpyrrolidin-2-one" and recs[0]["mh"] == 100.1
+    assert recs[1]["mh"] is None                           # no MS line in that block
+    assert rc.example_records("plain text, no <p> tags") == []
+
+
+def test_reconstruct_end_to_end():
+    """Name->structure + mass verification, gated on the optional deps so the
+    suite passes with or without OPSIN/RDKit."""
+    from e3miner import reconstruct as rc, chem
+    if rc.opsin_available() and chem.HAVE_RDKIT:
+        smi, cleaned, stereo = rc.name_to_smiles("l-metlivlpyrrolidin-2-one")
+        assert smi and cleaned == "1-methylpyrrolidin-2-one" and stereo is True
+        ok, calc = rc.mass_check(100.1, smi)               # NMP [M+H]+ = 100.08
+        assert ok and abs(calc - 100.08) < 0.1
+        s = rc.reconstruct_patent(_SYNTH_PATENT, analyse=True)
+        assert s["available"] and s["total"] == 2
+        assert s["parsed"] == 2 and s["mass_checkable"] == 1 and s["mass_verified"] == 1
+        row = next(r for r in s["results"] if r["example"] == "EXAMPLE 1")
+        assert row["verified"] and row["smiles"]
+    else:
+        s = rc.reconstruct_patent(_SYNTH_PATENT)
+        assert s["available"] is False and s["total"] == 2 and "reason" in s
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
