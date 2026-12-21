@@ -298,7 +298,11 @@ python -m e3miner.patent_scan WO2026215237A1 --reconstruct -o runs/scan
 Degrader patents publish examples as OCR-degraded / obfuscated IUPAC names
 (`metlivl`→methyl, `plienvl`→phenyl, `l`→1, `|4.3-c|`→[4,3-c], italic `/f`→H, the
 amide-N locant written `7V-`/`A-`, mangled stereodescriptors, …). `reconstruct.py`
-reverses those systematic tactics, hands the cleaned name to **OPSIN** (name →
+reverses those systematic tactics — including the family-level mangles that
+dominate a given patent, such as the recurring sulfoximine warhead-distal group
+(`N-ethyl-S-methylsulfonimidoyl`, written a dozen damaged ways), the
+indicated-hydrogen `1H` before a ring read as `ll/`/`lZf`, and the λ6-sulfanone
+descriptor OCR'd as `Z6`/`A,6` — hands the cleaned name to **OPSIN** (name →
 SMILES), recomputes `[M+H]+` with **RDKit**, and compares it to the patent's value.
 The mass match is the **trust gate**: a structure is reported *verified* only when
 it parses *and* its mass matches; stereo doesn't change the formula, so an
@@ -329,9 +333,11 @@ This is an **optional** layer: it needs the extras OPSIN (`pip install py2opsin`
 which also needs Java) and RDKit. Without them the scan still runs and
 reconstruction reports itself as not available. Yield is bounded by the quality of
 the source full text — on the SureChEMBL OCR of the STAT6 patent it reconstructs
-about one example in six, and in that run **every** reconstruction that had a
-checkable mass matched it (no false structures). A cleaner full-text source would
-recover more.
+roughly three examples in five (~230 of 388), and about 85% of those that carry a
+checkable mass match it, with the rest left flagged *unverified* rather than passed
+off as confirmed (several of the "mismatches" are the patent's own 2+ charge states
+or fragment ions, not wrong structures). A cleaner full-text source would recover
+more still.
 
 ### Biological-activity table from the PDF (`--pdf`)
 

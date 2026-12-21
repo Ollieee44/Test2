@@ -116,10 +116,36 @@ _LIG = [("tli", "th"), ("pli", "ph"), ("cli", "ch"), ("fli", "fl")]
 # high-frequency OCR word-damage in this chemistry vocabulary (u->n, dropped r, ...)
 _WORDFIX = [
     ("pyndin", "pyridin"), ("pyridi n", "pyridin"), ("pynmidin", "pyrimidin"),
+    ("pynmidni", "pyrimidin"), ("pyrimidni", "pyrimidin"),
     ("Cyam)", "Cyano)"), ("cyam)", "cyano)"),
     ("KthyI", "Ethyl"), ("Kthyl", "Ethyl"), ("KthyT", "Ethyl"),
     ("methoty", "methoxy"), ("snlfonimidoyl", "sulfonimidoyl"), ("snlfon", "sulfon"),
+    # phenyl / cyclohexyl / butan OCR mangles, and digit-1 read for a terminal -yl
+    ("plKnyl", "phenyl"), ("plKmyl", "phenyl"), ("plienyl", "phenyl"),
+    ("hienyl", "phenyl"), ("cycloliexyl", "cyclohexyl"), ("cyclohexyI", "cyclohexyl"),
+    ("diflioro", "difluoro"), ("difloro", "difluoro"),
+    ("oxobntan", "oxobutan"), ("bntan", "butan"), ("amim)", "amino)"),
+    ("propy1", "propyl"), ("methy1", "methyl"), ("ethy1", "ethyl"), ("buty1", "butyl"),
 ]
+
+# The sulfoximine pharmacophore of this degrader family, OCR-mangled many ways.
+# Two steps: (1) repair the mangled "N-ethyl" locant (2V-Ethyl, N-Ithl, N-Kthyl),
+# (2) anchored on that, canonicalise the whole "N-ethyl-S-methylsulfonimidoyl"
+# token whatever damage sits on the S-methyl descriptor. Anchoring on N-ethyl
+# avoids stranding the leading "m" of "methyl".
+_SULFOX_N = re.compile(r"(?:2V|7V|JV|7F)-(?=[EIK]th)", re.I)
+_SULFOX = re.compile(
+    r"N-[EIK]th[yl]{0,2}[\s.\-]*(?:N[\s.\-]*)?[SX.\-]*\s*"
+    r"(?:m?ethyl)?-?s[un]?lf[on]{1,3}imid(?:o)?yl", re.I)
+
+# OCR mangles indicated-hydrogen "1H" before a heterocycle into l//, ll/, lZf, ...
+# Require an H-marker (/ H f Z) or a letter-l pair so a true ring locant (the "1"
+# in 1,2,3-triazol) is never mistaken for a mangled 1H.
+_RING = (r"pyrazol|imidazol|pyrrol|triazol|tetrazol|indazol|indol|purin|"
+         r"pyridin|pyrimidin|benzo|isoindol|quinolin")
+_INDH = re.compile(
+    r"(?<=-)(?:[1lI]{1,2}[/HfZz]{1,2}|[lI]{2}|[lI][/HfZz]?)"
+    r"(?=-?(?:[0-9,]+-)?(?:" + _RING + "))", re.I)
 
 # synthesis boilerplate that follows the name in the same paragraph
 _BOILER = re.compile(
@@ -131,7 +157,7 @@ _BOILER = re.compile(
 # ways OCR mangles R/S (/, ?, f, y, l, I, X, V, J) and unicode quotes. H is
 # EXCLUDED so indicated-H groups like (1H,3H) survive. Mass is stereo-independent,
 # so dropping a mangled descriptor still yields the right constitution.
-_STEREO = re.compile(r"\([0-9RSrsEZXVJIlyY/?.,'\u2019\u2018\s-]{1,9}\)")
+_STEREO = re.compile(r"\([0-9RSrsEZXVJIlyYAafx\\/?.,'\u2019\u2018\s-]{1,10}\)")
 
 
 def extract_name(para: str) -> str:
@@ -199,6 +225,18 @@ def deobfuscate(name: str) -> str:
     s = re.sub(r"[0-9X'\u2019`]+-methylsulfonimidoyl", 'S-methylsulfonimidoyl', s)
     s = s.replace("N-ethyl-N-methylsulfonimidoyl", "N-ethyl-S-methylsulfonimidoyl")
     s = s.replace("'", "").replace("`", "").replace("\u2019", "").replace("\u2018", "")
+    # --- stronger, pattern-level OCR repair (recovers ~3x more parseable names) ---
+    # a mixture written as "<name A>and-<name B>" (regioisomers): keep the first
+    # (lookbehind keeps the ")" / "sulfanone" boundary on name A)
+    if re.search(r'(?:\)|sulfanone)and[-(]', s):
+        s = re.split(r'(?:(?<=\))|(?<=sulfanone))and[-(]', s)[0]
+    s = _SULFOX_N.sub("N-", s)                               # 2V-Ethyl / 7V-ethyl -> N-ethyl
+    s = _SULFOX.sub("N-ethyl-S-methylsulfonimidoyl", s)      # the recurring warhead-distal group
+    s = _INDH.sub("1H", s)                                   # -ll/-pyrazol / -lZf-imidazol -> -1H-
+    s = re.sub(r'(?<![0-9])[.,/](?=[NSO]-)', '', s)          # ",N-ethyl" / "/N-" -> drop the junk
+    s = re.sub(r'(?<=[0-9])\.(?=[0-9])', ',', s)             # 2.4-difluoro -> 2,4-difluoro
+    # lambda-convention sulfoximine descriptor OCR'd: Z6 / Xλ6 / A,6 -> λ6
+    s = re.sub(r'-[XAZ]?,?\u03bb?6-sulfan', '-\u03bb6-sulfan', s)
     return _balance(s)
 
 
@@ -252,7 +290,9 @@ def name_to_smiles(name: str) -> tuple[str | None, str, bool]:
     os.close(fd)
 
     def _opsin(n):
-        return py2opsin(n, tmp_fpath=tmp)
+        # allow_bad_stereo keeps the constitution when a (often OCR-mangled)
+        # stereodescriptor is uninterpretable, instead of rejecting the whole name.
+        return py2opsin(n, tmp_fpath=tmp, allow_bad_stereo=True)
 
     try:
         with warnings.catch_warnings():

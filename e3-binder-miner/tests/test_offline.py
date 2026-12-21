@@ -946,9 +946,27 @@ def test_reconstruct_text_functions():
     assert rc.deobfuscate("4-hydroxy-A-(1-oxoethyl)") == "4-hydroxy-N-(1-oxoethyl)"
     assert "[4,3-c]" in rc.deobfuscate("pyrazolo|4.3-c|pyridine")
     assert "2,4(1H,3H)-dione" in rc.deobfuscate("pyrimidine-2,4(l/f,3//)-dione")
+    # --- stronger OCR repair (the family's recurring mangles) ---
+    # the sulfoximine warhead-distal group, however the S-descriptor is damaged
+    for mangled in ("N-ethyl-.S-methylsulfonimidoyl", "N-Ethyl-N-S-methylsulfonimidoyl",
+                    "N-Ithl--methylsulfonimidoyl", "N-ethyl-SS-S-methylsulfonimidoyl",
+                    "2V-Ethyl-S-methylsulfonimidoyl"):
+        assert rc.deobfuscate(mangled) == "N-ethyl-S-methylsulfonimidoyl", mangled
+    # indicated-H before a ring recovered from l//, ll/, lZf; true ring locant kept
+    assert "1H-pyrazol" in rc.deobfuscate("5-methyl-ll/-pyrazol-1-yl")
+    assert "1H-imidazol" in rc.deobfuscate("1-methyl-lZf-imidazol-2-yl")
+    d = rc.deobfuscate("4-methyl-1H-1,2,3-triazol-1-yl")
+    assert "1,2,3-triazol" in d and "1H,2,3" not in d          # locant not corrupted
+    # lambda-convention sulfoximine descriptor Z6 / A,6 / Xλ6 -> λ6
+    assert "\u03bb6-sulfanone" in rc.deobfuscate("(phenyl)(methyl)-Z6-sulfanone")
+    assert "\u03bb6-sulfanone" in rc.deobfuscate("(phenyl)(methyl)-A,6-sulfanone")
+    # a regioisomer mixture "<A>and-<B>" (joined at a ")" or "sulfanone") keeps the first
+    assert rc.deobfuscate("(5-methylpyrazol-4-yl)and-(3-methylpyrazol-4-yl)") \
+        == "(5-methylpyrazol-4-yl)"
     # stereo stripping keeps real substituents, drops (even mangled) descriptors
     assert rc.strip_stereo("(2S,4R)-N-(4-cyanophenyl)amine") == "N-(4-cyanophenyl)amine"
     assert rc.strip_stereo("(1s,4S)-4-methylcyclohexane") == "4-methylcyclohexane"
+    assert rc.strip_stereo("(l\\.4.S)-4-methylcyclohexane") == "4-methylcyclohexane"  # backslash-mangled
     # boilerplate is trimmed off the name
     assert rc.extract_name("foo-2-one Obtained as a solid") == "foo-2-one"
     # bracket balancing
