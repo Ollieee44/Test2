@@ -271,6 +271,45 @@ def test_warhead_scan_document_splitting():
     assert ws.split_examples("   ") == []
 
 
+def test_warhead_name_scanner_emerging_e3s():
+    """Emerging E3s resolved by NAME on the digit-preserving canon_alnum stream:
+    KLHDC2, DCAF1 (vs DCAF16/DCAF11), DCAF15, DCAF16, RNF114."""
+    from e3miner import warhead_scan as ws
+    # canon_alnum keeps digits (so DCAF1 != DCAF16) and still applies v->y / ii->n
+    assert ws.canon_alnum("DCAF16 recruiter") == "dcaf16recruiter"
+    assert ws.canon_alnum("VprBP") == "yprbp"            # v->y
+    assert ws.canon("DCAF16") == "dcaf" == ws.canon("DCAF1")   # why alnum exists
+
+    def e3s(text):
+        return {h.e3 for h in ws.scan_text(text) if h.primary}
+
+    # explicit ligase names, each resolving to its own paralog
+    assert e3s("binds KLHDC2 to recruit the ligase") == {"KLHDC2"}
+    assert e3s("a DCAF16-recruiting targeted glue") == {"DCAF16"}
+    assert e3s("DCAF15-dependent RBM39 degradation") == {"DCAF15"}
+    assert e3s("engages the RNF114 E3 ligase") == {"RNF114"}
+    # DCAF1 via gene name AND via the VprBP alias (v->y), but NOT DCAF11/DCAF16
+    assert e3s("a DCAF1 WDR-domain ligand") == {"DCAF1"}
+    assert e3s("recruiting VprBP (Vpr-binding protein)") == {"DCAF1"}
+    assert "DCAF1" not in e3s("a DCAF11 ligand") and "DCAF1" not in e3s("DCAF16 glue")
+    # named recruiter ligands whose code is letters+digits (survive canon_alnum)
+    assert e3s("built on OICR-8268") == {"DCAF1"}
+    assert e3s("the AMPTX-1 degrader") == {"DCAF16"}
+    assert e3s("indisulam, an aryl-sulfonamide") == {"DCAF15"}
+    assert e3s("the covalent ligand nimbolide") == {"RNF114"}
+    # the diglycine C-degron motif only CORROBORATES: no primary flag on its own
+    dg = ws.scan_text("a diglycine C-end degron mimetic")
+    assert any(h.e3 == "KLHDC2" and not h.primary for h in dg)
+    assert not any(h.primary for h in dg)
+    # ...but ligase name + motif together flag KLHDC2 with both sub-signatures
+    res = ws.scan_document("KLHDC2 binder with a diglycine C-terminal degron mimetic")
+    assert res["flagged"] and res["e3"] == ["KLHDC2"]
+    assert {lab for e3, lab, _ in res["signatures"] if e3 == "KLHDC2"} == {
+        "KLHDC2 ligase named", "diglycine C-degron mimetic (corroborating)"}
+    # established VHL/CRBN scanning is unchanged by the additions
+    assert e3s("(2S,4R)-4-hydroxypyrrolidine-2-carboxamide") == {"VHL"}
+
+
 def test_reference_warheads():
     from e3miner import warheads
     from e3miner.compounds import Compound

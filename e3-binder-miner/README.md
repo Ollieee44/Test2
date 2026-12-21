@@ -247,6 +247,9 @@ python -m e3miner.patent_scan WO2026215237A1 -o runs/scan    # also write patent
 ⚠ WO2026215237A1   warhead E3: CRBN/VHL   [surechembl, 2959991 chars]  HETEROCYCLIC DERIVATIVE AND USE THEREOF
        - CRBN: glutarimide / 2,6-dioxopiperidine (primary)
        - VHL:  hydroxyproline / 4-hydroxypyrrolidine core (primary)
+⚠ WO2025179036A1   warhead E3: KLHDC2     [surechembl, 29954 chars]  1,2,3-TRIAZOLE BINDING COMPOUNDS FOR KLHDC2 ...
+       - KLHDC2: KLHDC2 ligase named (primary)
+       - KLHDC2: diglycine C-degron mimetic (corroborating) (corroborating)
 ```
 
 **How it works.** It fetches the patent's *full text* — primarily from SureChEMBL's
@@ -258,12 +261,25 @@ that leaves a short, conserved name fragment (`hydroxypyrrolidin`,
 garbling that defeats whole-name reconstruction. No structure reconstruction and no
 RDKit are needed, so it is cheap and deterministic.
 
+For the **emerging E3s** (KLHDC2, DCAF1, DCAF15, DCAF16, RNF114) there is usually
+no single conserved warhead fragment — their recruiters are structurally diverse —
+so those are matched by the *named ligase* and *named recruiter ligands* instead,
+on a second, digit-preserving text stream. That stream is what keeps `DCAF1`,
+`DCAF15` and `DCAF16` distinct (and `KLHDC2` apart from KLHDC3/10): the main
+fragment scanner strips digits so that OCR noise like `piperidiiie 2 ,6 dione`
+still matches, which would otherwise collapse every `DCAF*` to one token. Named
+ligand codes such as `OICR-8268`, `AMPTX-1` and `E7820` survive the
+digit-preserving stream but not the fragment one.
+
 Every hit is a **flag for manual verification**, not a structural verdict — the
 scanner is deliberately tuned not to miss an important VHL/CRBN patent, so it
-tolerates some false positives. A *primary* signature (the E3-contact core or a
-named ligand) is strong on its own; a *corroborating* one only supports it. It
-covers VHL, CRBN, MDM2 and IAP warheads today; absence of a flag means none of
-those name-signatures were found, not that the patent is warhead-free.
+tolerates some false positives. A *primary* signature (the E3-contact core, the
+named ligase, or a named ligand) is strong on its own; a *corroborating* one only
+supports it (e.g. the KLHDC2 diglycine C-degron motif, which also occurs in
+ordinary biochemistry prose, needs the named-ligase hit to raise a flag). It
+covers VHL, CRBN, MDM2, IAP, KLHDC2, DCAF1, DCAF15, DCAF16 and RNF114 today;
+absence of a flag means none of those name-signatures were found, not that the
+patent is warhead-free.
 
 Run it on GitHub with no install: Actions tab → **Patent warhead scan** → *Run
 workflow*, type the patent numbers, and read the table in the run summary (or
