@@ -287,14 +287,19 @@ def mass_check(mh_obs: float, smiles: str, tol: float = MASS_TOL) -> tuple[bool,
 
 
 def _analyse(smiles: str) -> dict:
-    """Light chem profile for a reconstructed SMILES, reusing ``chem.py``."""
+    """Light chem profile for a reconstructed SMILES, reusing ``chem.py``:
+    properties (MW/cLogP/HBD/HBA/TPSA), the E3 recruiter, and the specific
+    warhead handle + tier (e.g. VHL 'canonical' vs 'generalized')."""
     try:
         from . import chem
         if not chem.HAVE_RDKIT:
             return {}
         p = chem.from_smiles(smiles)
-        return {"mw": p.mw, "recruiter_e3": chem.recruiter_e3(smiles) or "",
-                "triage": chem.triage(p)}
+        e3, tier, handle = chem.recruiter_detail(smiles)
+        return {"mw": p.mw, "logp": p.logp, "hbd": p.hbd, "hba": p.hba,
+                "tpsa": p.tpsa, "rotb": p.rotb,
+                "recruiter_e3": e3 or "", "warhead": handle or "",
+                "warhead_tier": tier or "", "triage": chem.triage(p)}
     except Exception as e:                      # noqa: BLE001
         log.debug("chem analyse failed: %s", e)
         return {}
@@ -379,7 +384,9 @@ def to_markdown(summary: dict, patent: str = "") -> str:
 
 # the per-structure fields carried into every export
 _EXPORT_FIELDS = ["patent", "example", "smiles", "obs_mh", "calc_mh", "verified",
-                  "stereo_kept", "recruiter_e3", "mw", "activity_str"]
+                  "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
+                  "mw", "logp", "hbd", "hba", "tpsa", "activity_str",
+                  "activity_category"]
 
 
 def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
@@ -390,12 +397,18 @@ def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
         for r in summary.get("results", []):
             if not r.get("smiles"):
                 continue
-            rows.append({"patent": patent, "example": r.get("example", ""),
-                         "smiles": r["smiles"], "obs_mh": r.get("obs_mh"),
-                         "calc_mh": r.get("calc_mh"), "verified": r.get("verified", False),
-                         "stereo_kept": r.get("stereo_kept", False),
-                         "recruiter_e3": r.get("recruiter_e3", "") or "",
-                         "mw": r.get("mw"), "activity_str": r.get("activity_str", "") or ""})
+            row = {"patent": patent, "example": r.get("example", ""),
+                   "smiles": r["smiles"]}
+            for k in ("obs_mh", "calc_mh", "verified", "stereo_kept", "recruiter_e3",
+                      "warhead", "warhead_tier", "mw", "logp", "hbd", "hba", "tpsa",
+                      "activity_str", "activity_category"):
+                row[k] = r.get(k)
+            row["verified"] = bool(row.get("verified"))
+            row["stereo_kept"] = bool(row.get("stereo_kept"))
+            for k in ("recruiter_e3", "warhead", "warhead_tier", "activity_str",
+                      "activity_category"):
+                row[k] = row.get(k) or ""
+            rows.append(row)
     return rows
 
 
@@ -411,11 +424,16 @@ def write_sdf(rows: list[dict], path) -> int:
             if m is None:
                 continue
             m.SetProp("_Name", f"{r['patent']} {r['example']}".strip())
+            _sd_names = {"activity_str": "Activity", "activity_category": "ActivityCategory",
+                         "recruiter_e3": "recruiter", "warhead": "warhead",
+                         "warhead_tier": "warhead_tier"}
             for k in ("patent", "example", "obs_mh", "calc_mh", "verified",
-                      "stereo_kept", "recruiter_e3", "mw", "activity_str"):
+                      "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
+                      "mw", "logp", "hbd", "hba", "tpsa", "activity_str",
+                      "activity_category"):
                 v = r.get(k)
                 if v not in (None, ""):
-                    m.SetProp("Activity" if k == "activity_str" else k, str(v))
+                    m.SetProp(_sd_names.get(k, k), str(v))
             m.SetProp("SMILES", r["smiles"])
             w.write(m)
             n += 1
@@ -434,7 +452,9 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
     ws = wb.active
     ws.title = "reconstructions"
     headers = ["structure", "patent", "example", "SMILES", "obs [M+H]+",
-               "calc [M+H]+", "verified", "stereo kept", "recruiter", "MW", "activity"]
+               "calc [M+H]+", "verified", "stereo kept", "recruiter", "warhead",
+               "warhead tier", "MW", "cLogP", "HBD", "HBA", "TPSA",
+               "activity", "activity grade"]
     ws.append(headers)
     draw = with_images
     if draw:
@@ -451,8 +471,11 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
         ws.cell(i, 6, r.get("calc_mh"))
         ws.cell(i, 7, "yes" if r.get("verified") else "")
         ws.cell(i, 8, "yes" if r.get("stereo_kept") else "")
-        ws.cell(i, 9, r.get("recruiter_e3", "")); ws.cell(i, 10, r.get("mw"))
-        ws.cell(i, 11, r.get("activity_str", ""))
+        ws.cell(i, 9, r.get("recruiter_e3", "")); ws.cell(i, 10, r.get("warhead", ""))
+        ws.cell(i, 11, r.get("warhead_tier", "")); ws.cell(i, 12, r.get("mw"))
+        ws.cell(i, 13, r.get("logp")); ws.cell(i, 14, r.get("hbd"))
+        ws.cell(i, 15, r.get("hba")); ws.cell(i, 16, r.get("tpsa"))
+        ws.cell(i, 17, r.get("activity_str", "")); ws.cell(i, 18, r.get("activity_category", ""))
         if draw:
             m = Chem.MolFromSmiles(r["smiles"])
             if m is not None:
@@ -469,15 +492,34 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
     return len(rows)
 
 
+def _warhead_label(r: dict) -> str:
+    """Human warhead sub-type label, e.g. 'VHL (hydroxyproline) · canonical'."""
+    wh = r.get("warhead") or ""
+    tier = r.get("warhead_tier") or ""
+    if not wh:
+        return ""
+    return f"{wh} · {tier}" if tier else wh
+
+
 def write_html(rows: list[dict], path, title: str = "Reconstructed structures") -> int:
-    """Write a self-contained interactive viewer: a grid of 2D depictions (inline
-    SVG from RDKit) with per-structure data, a live text filter and sort. No
-    server, no external assets. Needs rdkit. Returns cards written."""
+    """Write a self-contained interactive viewer: a responsive, density-adjustable
+    grid of 2D depictions (inline SVG from RDKit) with per-structure data and rich
+    live filters (text, MW / cLogP / HBD / HBA / TPSA ranges, activity grade,
+    warhead sub-type, verified-only) plus sort. No server, no external assets.
+    Needs rdkit. Returns cards written."""
     from rdkit import Chem
     from rdkit.Chem.Draw import rdMolDraw2D
     import html as _html
-    import json as _json
+
+    def _num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return ""
+
     cards = []
+    warheads: dict[str, int] = {}
+    cats: dict[str, int] = {}
     for r in rows:
         m = Chem.MolFromSmiles(r["smiles"])
         if m is None:
@@ -487,26 +529,61 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         svg = d.GetDrawingText().replace("<?xml version='1.0' encoding='iso-8859-1'?>", "")
         v = "✅ mass-verified" if r.get("verified") else (
             "unverified" if r.get("obs_mh") is None else "✗ mass mismatch")
+        whlabel = _warhead_label(r)
+        if whlabel:
+            warheads[whlabel] = warheads.get(whlabel, 0) + 1
+        cat = (r.get("activity_category") or "").strip()
+        if cat:
+            cats[cat] = cats.get(cat, 0) + 1
+        mw, logp, hbd, hba, tpsa = (_num(r.get(k)) for k in
+                                    ("mw", "logp", "hbd", "hba", "tpsa"))
         meta = " · ".join(x for x in [
             _html.escape(str(r.get("patent", ""))), _html.escape(str(r.get("example", ""))),
-            (f"MW {r.get('mw')}" if r.get("mw") else ""),
             (f"recruiter {_html.escape(r['recruiter_e3'])}" if r.get("recruiter_e3") else ""),
         ] if x)
+        props = " · ".join(x for x in [
+            (f"MW {mw:.0f}" if mw != "" else ""),
+            (f"cLogP {logp:.1f}" if logp != "" else ""),
+            (f"HBD {hbd:.0f}" if hbd != "" else ""),
+            (f"HBA {hba:.0f}" if hba != "" else ""),
+            (f"TPSA {tpsa:.0f}" if tpsa != "" else ""),
+        ] if x)
         act = _html.escape(r.get("activity_str", "") or "")
+        actbadge = (f'<span class="grade g{_html.escape(cat)}">grade {_html.escape(cat)}</span>'
+                    if cat else "")
+        whbadge = (f'<span class="wh">{_html.escape(whlabel)}</span>' if whlabel else "")
         hay = _html.escape(" ".join(str(r.get(k, "")) for k in
-                                    ("patent", "example", "recruiter_e3", "activity_str", "smiles")).lower())
-        sortkey = r.get("mw") or 0
+                                    ("patent", "example", "recruiter_e3", "warhead",
+                                     "warhead_tier", "activity_str", "activity_category",
+                                     "smiles")).lower())
         cards.append(
-            f'<div class="card" data-hay="{hay}" data-mw="{sortkey}" '
+            f'<div class="card" data-hay="{hay}" '
+            f'data-mw="{mw}" data-logp="{logp}" data-hbd="{hbd}" '
+            f'data-hba="{hba}" data-tpsa="{tpsa}" '
+            f'data-wh="{_html.escape(whlabel)}" data-cat="{_html.escape(cat)}" '
             f'data-ver="{1 if r.get("verified") else 0}">'
             f'<div class="svg">{svg}</div>'
             f'<div class="meta">{meta}</div>'
-            f'<div class="badge {"ok" if r.get("verified") else "no"}">{v}</div>'
+            f'<div class="badges"><span class="badge {"ok" if r.get("verified") else "no"}">{v}</span>'
+            f'{whbadge}{actbadge}</div>'
+            + (f'<div class="props">{props}</div>' if props else "")
             + (f'<div class="act">{act}</div>' if act else "")
             + f'<input class="smi" readonly value="{_html.escape(r["smiles"])}">'
             f'</div>')
+
+    wh_opts = "".join(
+        f'<label class="chk"><input type="checkbox" class="whf" value="{_html.escape(k)}">'
+        f'{_html.escape(k)} <span class="n">({n})</span></label>'
+        for k, n in sorted(warheads.items()))
+    if not wh_opts:
+        wh_opts = '<span class="muted">none detected</span>'
+    cat_opts = "".join(f'<option value="{_html.escape(c)}">grade {_html.escape(c)} ({cats[c]})</option>'
+                       for c in sorted(cats))
+
     doc = _HTML_TMPL.replace("__TITLE__", _html.escape(title)) \
                     .replace("__N__", str(len(cards))) \
+                    .replace("__WH_OPTS__", wh_opts) \
+                    .replace("__CAT_OPTS__", cat_opts) \
                     .replace("__CARDS__", "\n".join(cards))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(doc)
@@ -518,31 +595,80 @@ _HTML_TMPL = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
 <style>
- :root{color-scheme:light dark}
+ :root{color-scheme:light dark;--card-min:320px}
+ *{box-sizing:border-box}
  body{font:14px/1.45 system-ui,sans-serif;margin:0;padding:1rem;background:#fafafa;color:#111}
  @media(prefers-color-scheme:dark){body{background:#15161a;color:#e8e8ea}
-   .card{background:#1e1f25;border-color:#2b2d36}.smi{background:#111;color:#ddd;border-color:#333}}
+   .card,.panel{background:#1e1f25;border-color:#2b2d36}
+   .smi{background:#111;color:#ddd;border-color:#333}
+   .bar input,.bar select{background:#111;color:#e8e8ea;border-color:#333}}
  h1{font-size:1.15rem;margin:.2rem 0}
- .bar{position:sticky;top:0;background:inherit;padding:.5rem 0;display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
- .bar input,.bar select{padding:.4rem .5rem;border:1px solid #ccc;border-radius:6px;font:inherit}
- #q{flex:1;min-width:180px}
- .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.8rem;margin-top:.6rem}
- .card{border:1px solid #e3e3e6;border-radius:10px;padding:.6rem;background:#fff;display:flex;flex-direction:column;gap:.4rem}
+ .bar{position:sticky;top:0;z-index:5;background:inherit;padding:.5rem 0;display:flex;
+      gap:.6rem;align-items:center;flex-wrap:wrap}
+ .bar input,.bar select{padding:.38rem .5rem;border:1px solid #ccc;border-radius:6px;font:inherit}
+ #q{flex:1;min-width:200px}
+ .grp{display:flex;gap:.25rem;align-items:center;font-size:.82rem;white-space:nowrap}
+ .grp input[type=number]{width:4.3rem}
+ .panel{border:1px solid #e3e3e6;border-radius:10px;background:#fff;padding:.6rem .8rem;
+        margin:.4rem 0;display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-start}
+ .panel h3{font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;opacity:.6;margin:0 0 .3rem}
+ .col{display:flex;flex-direction:column;gap:.35rem}
+ .chk{display:flex;gap:.3rem;align-items:center;font-size:.82rem;cursor:pointer}
+ .chk .n{opacity:.5}
+ .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--card-min),1fr));
+       gap:.8rem;margin-top:.6rem}
+ .card{border:1px solid #e3e3e6;border-radius:10px;padding:.6rem;background:#fff;
+       display:flex;flex-direction:column;gap:.4rem}
  .svg svg{width:100%;height:auto}
  .meta{font-size:.82rem;opacity:.8}
- .badge{font-size:.72rem;font-weight:600;align-self:flex-start;padding:.1rem .5rem;border-radius:999px}
+ .props{font:12px ui-monospace,monospace;opacity:.85}
+ .badges{display:flex;gap:.35rem;flex-wrap:wrap}
+ .badge,.grade,.wh{font-size:.7rem;font-weight:600;padding:.1rem .5rem;border-radius:999px}
  .badge.ok{background:#d8f5de;color:#136a2e}.badge.no{background:#f0e6c8;color:#6a4e13}
+ .wh{background:#e2e8ff;color:#2a3a8c}
+ .grade{background:#eee;color:#444}
+ .grade.gA{background:#d8f5de;color:#136a2e}.grade.gB{background:#e8f3cf;color:#4a6a13}
+ .grade.gC{background:#fdeccd;color:#8a5a13}.grade.gD{background:#f7dada;color:#8a2020}
  .act{font-size:.8rem;font-weight:600}
- .smi{font:12px ui-monospace,monospace;border:1px solid #ddd;border-radius:6px;padding:.3rem;width:100%;box-sizing:border-box}
- .count{opacity:.7;font-size:.85rem}
+ .smi{font:12px ui-monospace,monospace;border:1px solid #ddd;border-radius:6px;padding:.3rem;width:100%}
+ .count{opacity:.7;font-size:.85rem;margin-left:auto}
+ .muted{opacity:.5;font-size:.82rem}
+ button.link{background:none;border:none;color:inherit;text-decoration:underline;
+             cursor:pointer;font:inherit;opacity:.7;padding:0}
 </style></head><body>
 <h1>__TITLE__</h1>
 <div class="bar">
- <input id="q" placeholder="filter: patent, example, recruiter, activity, SMILES…">
- <label><input type="checkbox" id="vonly"> verified only</label>
- <select id="sort"><option value="doc">order: as in patent</option>
-  <option value="mw">MW ↑</option><option value="mwd">MW ↓</option></select>
+ <input id="q" placeholder="search: patent, example, recruiter, warhead, activity, SMILES…">
+ <select id="cat"><option value="">activity: any grade</option>__CAT_OPTS__
+  <option value="__none__">ungraded</option></select>
+ <label class="grp"><input type="checkbox" id="vonly"> verified only</label>
+ <select id="sort">
+  <option value="doc">sort: as in patent</option>
+  <option value="mw">MW &uarr;</option><option value="mwd">MW &darr;</option>
+  <option value="tpsa">TPSA &uarr;</option><option value="tpsad">TPSA &darr;</option>
+  <option value="hbd">HBD &uarr;</option><option value="hbdd">HBD &darr;</option>
+  <option value="logp">cLogP &uarr;</option><option value="logpd">cLogP &darr;</option>
+  <option value="cat">activity grade</option>
+ </select>
+ <label class="grp">density <input type="range" id="dens" min="200" max="460" step="20" value="320"></label>
+ <button class="link" id="reset">reset</button>
  <span class="count"><span id="shown">__N__</span>/__N__</span>
+</div>
+<div class="panel">
+ <div class="col"><h3>Properties (min / max)</h3>
+  <div class="grp">MW <input type="number" class="rng" data-k="mw" data-b="lo" placeholder="min">
+       <input type="number" class="rng" data-k="mw" data-b="hi" placeholder="max"></div>
+  <div class="grp">cLogP <input type="number" class="rng" data-k="logp" data-b="lo" placeholder="min">
+       <input type="number" class="rng" data-k="logp" data-b="hi" placeholder="max"></div>
+  <div class="grp">HBD <input type="number" class="rng" data-k="hbd" data-b="lo" placeholder="min">
+       <input type="number" class="rng" data-k="hbd" data-b="hi" placeholder="max"></div>
+  <div class="grp">HBA <input type="number" class="rng" data-k="hba" data-b="lo" placeholder="min">
+       <input type="number" class="rng" data-k="hba" data-b="hi" placeholder="max"></div>
+  <div class="grp">TPSA <input type="number" class="rng" data-k="tpsa" data-b="lo" placeholder="min">
+       <input type="number" class="rng" data-k="tpsa" data-b="hi" placeholder="max"></div>
+ </div>
+ <div class="col"><h3>Warhead sub-type</h3>__WH_OPTS__
+  <button class="link" id="whclear">clear warhead filter</button></div>
 </div>
 <div class="grid" id="grid">
 __CARDS__
@@ -550,18 +676,42 @@ __CARDS__
 <script>
  const grid=document.getElementById('grid'),cards=[...grid.children];
  const q=document.getElementById('q'),vonly=document.getElementById('vonly'),
-       sort=document.getElementById('sort'),shown=document.getElementById('shown');
+       sort=document.getElementById('sort'),cat=document.getElementById('cat'),
+       dens=document.getElementById('dens'),shown=document.getElementById('shown'),
+       rngs=[...document.querySelectorAll('.rng')],
+       whf=[...document.querySelectorAll('.whf')];
+ const num=(c,k)=>{const v=parseFloat(c.dataset[k]);return isNaN(v)?null:v;};
  function apply(){
-   const t=q.value.trim().toLowerCase(),vo=vonly.checked;let n=0;
+   const t=q.value.trim().toLowerCase(),vo=vonly.checked,cv=cat.value;
+   const whsel=whf.filter(x=>x.checked).map(x=>x.value);
+   const bounds={};
+   for(const r of rngs){const v=parseFloat(r.value);if(!isNaN(v)){
+     (bounds[r.dataset.k]=bounds[r.dataset.k]||{})[r.dataset.b]=v;}}
+   let n=0;
    for(const c of cards){
-     const ok=(!t||c.dataset.hay.includes(t))&&(!vo||c.dataset.ver==='1');
+     let ok=(!t||c.dataset.hay.includes(t))&&(!vo||c.dataset.ver==='1');
+     if(ok&&cv)ok=(cv==='__none__')?!c.dataset.cat:(c.dataset.cat===cv);
+     if(ok&&whsel.length)ok=whsel.includes(c.dataset.wh);
+     if(ok)for(const k in bounds){const val=num(c,k);
+       if(val===null){ok=false;break;}
+       if(bounds[k].lo!=null&&val<bounds[k].lo){ok=false;break;}
+       if(bounds[k].hi!=null&&val>bounds[k].hi){ok=false;break;}}
      c.style.display=ok?'':'none';if(ok)n++;}
    shown.textContent=n;
-   let s=[...cards];const m=c=>parseFloat(c.dataset.mw)||0;
-   if(sort.value==='mw')s.sort((a,b)=>m(a)-m(b));
-   else if(sort.value==='mwd')s.sort((a,b)=>m(b)-m(a));
+   const s=[...cards],key=sort.value.replace(/d$/,''),desc=/d$/.test(sort.value);
+   const gv=c=>({A:4,B:3,C:2,D:1}[c.dataset.cat]||0);
+   if(sort.value==='cat')s.sort((a,b)=>gv(b)-gv(a));
+   else if(key!=='doc')s.sort((a,b)=>{const x=num(a,key)??-1,y=num(b,key)??-1;
+     return desc?y-x:x-y;});
    for(const c of s)grid.appendChild(c);
  }
- q.oninput=vonly.onchange=sort.onchange=apply;apply();
+ dens.oninput=()=>{document.documentElement.style.setProperty('--card-min',dens.value+'px');};
+ document.getElementById('whclear').onclick=()=>{whf.forEach(x=>x.checked=false);apply();};
+ document.getElementById('reset').onclick=()=>{q.value='';cat.value='';vonly.checked=false;
+   sort.value='doc';rngs.forEach(r=>r.value='');whf.forEach(x=>x.checked=false);
+   dens.value=320;dens.oninput();apply();};
+ for(const el of [q,vonly,sort,cat,...rngs,...whf])
+   el.addEventListener(el.tagName==='INPUT'&&el.type!=='checkbox'?'input':'change',apply);
+ apply();
 </script>
 </body></html>"""
