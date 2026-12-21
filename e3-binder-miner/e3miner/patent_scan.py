@@ -31,6 +31,14 @@ endpoints (``/api/patent/leadmine`` and ``/api/patent/analyze_sections_with_lead
 were returning HTTP 500 when this module was written, so pulling the exact
 extracted structures for a named patent is not currently reliable through the API.
 The text scan above does not depend on them.
+
+Optional structure reconstruction: ``--reconstruct`` (or ``analyze(..., reconstruct=
+True)``) additionally rebuilds the EXAMPLE structures from their obfuscated names
+and mass-verifies each against the patent's reported [M+H]+ -- see
+``reconstruct.py``. It needs the optional extras OPSIN (``py2opsin``, + Java) and
+RDKit; without them the scan still runs and reconstruction reports itself as not
+available. Yield is bounded by source OCR quality (~1 example in 6 on the
+SureChEMBL text of WO2026215237A1), and the mass check is the trust gate.
 """
 
 from __future__ import annotations
@@ -137,8 +145,10 @@ def fetch_patent_text(http, patent_number: str):
     return "", meta
 
 
-def analyze(http, patent_number: str) -> dict:
-    """Scan one patent; return a flat result dict (see module docstring)."""
+def analyze(http, patent_number: str, reconstruct: bool = False) -> dict:
+    """Scan one patent; return a flat result dict (see module docstring). With
+    ``reconstruct=True`` also attempt to reconstruct the EXAMPLE structures from
+    the same full text (optional, needs OPSIN+RDKit) under key ``reconstruction``."""
     text, meta = fetch_patent_text(http, patent_number)
     if not text:
         return {**meta, "flagged": False, "e3": [], "signatures": [],
@@ -147,15 +157,19 @@ def analyze(http, patent_number: str) -> dict:
     res = scan_document(text)
     sigs = [{"e3": e, "label": lab, "primary": prim}
             for (e, lab, prim) in res.get("signatures", [])]
-    return {**meta, "flagged": res.get("flagged", False), "e3": res.get("e3", []),
-            "signatures": sigs, "example_counts": res.get("example_counts", {})}
+    out = {**meta, "flagged": res.get("flagged", False), "e3": res.get("e3", []),
+           "signatures": sigs, "example_counts": res.get("example_counts", {})}
+    if reconstruct:
+        from . import reconstruct as _recon            # lazy: optional deps
+        out["reconstruction"] = _recon.reconstruct_patent(text)
+    return out
 
 
-def analyze_many(http, patent_numbers, progress=None) -> list[dict]:
+def analyze_many(http, patent_numbers, progress=None, reconstruct: bool = False) -> list[dict]:
     out = []
     for i, pn in enumerate(patent_numbers):
         try:
-            r = analyze(http, pn)
+            r = analyze(http, pn, reconstruct=reconstruct)
         except Exception as e:                          # noqa: BLE001
             r = {"patent": pn, "error": f"{type(e).__name__}: {e}"[:200],
                  "flagged": False, "e3": [], "signatures": []}
@@ -211,6 +225,14 @@ def _print_console(results: list[dict]) -> None:
         for s in r.get("signatures", []):
             print(f"       - {s['e3']}: {s['label']} "
                   f"({'primary' if s['primary'] else 'corroborating'})")
+        rc = r.get("reconstruction")
+        if rc is not None:
+            if not rc.get("available"):
+                print(f"       reconstruction: not run ({rc.get('reason', 'unavailable')})")
+            else:
+                print(f"       reconstruction: {rc['total']} examples, "
+                      f"reconstructed {rc['parsed']}, mass-verified "
+                      f"{rc['mass_verified']}/{rc['mass_checkable']}")
 
 
 def main(argv=None) -> int:
@@ -224,12 +246,17 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="e3miner-patents",
         description="Scan patents for the E3 recruiter warhead(s) they disclose "
-                    "(VHL, CRBN, MDM2, IAP), from their full text.")
+                    "(VHL, CRBN, MDM2, IAP, KLHDC2, DCAF1, DCAF15, DCAF16, RNF114), "
+                    "from their full text; optionally reconstruct the examples.")
     p.add_argument("patents", nargs="+",
                    help="patent publication numbers, e.g. WO2026215237A1 US10787443B2")
     p.add_argument("-o", "--out", help="output directory for patents.json + summary.md")
     p.add_argument("--cache", default=str(Path.home() / ".cache" / "e3miner"),
                    help="HTTP cache directory (default ~/.cache/e3miner)")
+    p.add_argument("--reconstruct", action="store_true",
+                   help="also reconstruct EXAMPLE structures from their names and "
+                        "mass-verify them (optional; needs py2opsin + rdkit, "
+                        "and OPSIN needs Java)")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args(argv)
 
@@ -242,7 +269,7 @@ def main(argv=None) -> int:
     def prog(i, n, stage, pn, c, err):
         print(f"[{i}/{n}] {pn} -> {c} E3{' ('+err+')' if err else ''}", flush=True)
 
-    results = analyze_many(http, pats, progress=prog)
+    results = analyze_many(http, pats, progress=prog, reconstruct=a.reconstruct)
     print()
     _print_console(results)
 
@@ -251,7 +278,32 @@ def main(argv=None) -> int:
         out.mkdir(parents=True, exist_ok=True)
         (out / "patents.json").write_text(json.dumps(results, indent=1, ensure_ascii=False),
                                           encoding="utf-8")
-        (out / "summary.md").write_text(to_markdown(results), encoding="utf-8")
+        summary_md = to_markdown(results)
+        if a.reconstruct:
+            from . import reconstruct as _recon
+            import csv as _csv
+            md_parts, rows = [], []
+            for r in results:
+                rc = r.get("reconstruction")
+                if rc is None:
+                    continue
+                md_parts.append(_recon.to_markdown(rc, r.get("patent", "")))
+                for row in rc.get("results", []):
+                    if row.get("smiles"):
+                        rows.append({"patent": r.get("patent"), **{
+                            k: row.get(k) for k in
+                            ("example", "obs_mh", "calc_mh", "verified",
+                             "stereo_kept", "recruiter_e3", "smiles")}})
+            if md_parts:
+                summary_md += "\n\n" + "\n".join(md_parts)
+            with (out / "reconstructions.csv").open("w", newline="", encoding="utf-8") as fh:
+                w = _csv.DictWriter(fh, fieldnames=["patent", "example", "obs_mh",
+                                                    "calc_mh", "verified", "stereo_kept",
+                                                    "recruiter_e3", "smiles"])
+                w.writeheader()
+                w.writerows(rows)
+            print(f"wrote {out / 'reconstructions.csv'} ({len(rows)} structures)")
+        (out / "summary.md").write_text(summary_md, encoding="utf-8")
         print(f"\nwrote {out / 'patents.json'} and {out / 'summary.md'}")
     return 0
 

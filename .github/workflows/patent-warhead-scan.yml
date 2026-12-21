@@ -1,14 +1,17 @@
 name: Patent warhead scan
 
 # Scan one or more patents for the E3 recruiter warhead(s) they disclose
-# (VHL, CRBN, MDM2, IAP), read from the patent's FULL text — catching degrader
-# patents that never name the ligase in a searchable field (e.g. the Almirall
-# STAT6 degrader WO2026215237A1, titled "HETEROCYCLIC DERIVATIVE AND USE
-# THEREOF", which is built on the classic VHL 4-hydroxypyrrolidine warhead).
+# (VHL, CRBN, MDM2, IAP, KLHDC2, DCAF1, DCAF15, DCAF16, RNF114), read from the
+# patent's FULL text — catching degrader patents that never name the ligase in a
+# searchable field (e.g. the Almirall STAT6 degrader WO2026215237A1, titled
+# "HETEROCYCLIC DERIVATIVE AND USE THEREOF", built on the classic VHL
+# 4-hydroxypyrrolidine warhead).
 #
 # Run from the Actions tab: "Patent warhead scan" -> "Run workflow", and type the
 # patent numbers. Results: a table on the run page + a downloadable
-# "patent-warhead-scan" artifact (patents.json, summary.md).
+# "patent-warhead-scan" artifact (patents.json, summary.md). Tick "reconstruct"
+# to also rebuild & mass-verify the example structures (slower; adds RDKit+OPSIN
+# and a reconstructions.csv to the artifact).
 
 on:
   workflow_dispatch:
@@ -17,6 +20,10 @@ on:
         description: "Patent publication numbers, space- or comma-separated (e.g. 'WO2026215237A1 US10787443B2')"
         required: true
         default: "WO2026215237A1"
+      reconstruct:
+        description: "Also reconstruct & mass-verify the example structures (slower; installs RDKit + OPSIN)"
+        type: boolean
+        default: false
   # Also runs the default example when the scanner changes on this branch, so it
   # works before the workflow reaches the default branch (where the Run button lives).
   push:
@@ -48,9 +55,21 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The scanner is text-only (no RDKit); it just needs the HTTP layer's `requests`.
+      # OPSIN (via py2opsin) needs Java; only set it up when reconstructing.
+      - name: Set up Java (for OPSIN)
+        if: ${{ inputs.reconstruct }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The scan is text-only (just needs `requests`); --reconstruct adds RDKit+OPSIN.
       - name: Install
-        run: pip install "requests>=2.31"
+        run: |
+          pip install "requests>=2.31"
+          if [ "${{ inputs.reconstruct }}" = "true" ]; then
+            pip install py2opsin "rdkit>=2023.3"
+          fi
 
       - name: Restore HTTP cache
         uses: actions/cache@v4
@@ -62,11 +81,12 @@ jobs:
       - name: Scan patents
         env:
           IN_PATENTS: ${{ inputs.patents || 'WO2026215237A1' }}
+          RECON: ${{ inputs.reconstruct && '--reconstruct' || '' }}
         run: |
           set -euo pipefail
           out="runs/patent-scan_$(date -u +%Y-%m-%d_%H%M)"
           echo "OUT=$out" >> "$GITHUB_ENV"
-          python -m e3miner.patent_scan $IN_PATENTS -o "$out"
+          python -m e3miner.patent_scan $IN_PATENTS $RECON -o "$out"
 
       - name: Job summary
         if: always() && env.OUT != ''
