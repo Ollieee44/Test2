@@ -969,8 +969,19 @@ def test_reconstruct_text_functions():
     assert rc.strip_stereo("(l\\.4.S)-4-methylcyclohexane") == "4-methylcyclohexane"  # backslash-mangled
     # boilerplate is trimmed off the name
     assert rc.extract_name("foo-2-one Obtained as a solid") == "foo-2-one"
-    # bracket balancing
-    assert rc._balance("foo(bar)baz)tail") == "foo(bar)baz"
+    # bracket balancing *repairs* instead of truncating: an OCR'd stray closer is
+    # dropped and a missing closer is appended, so a long name is not gutted
+    assert rc._balance("foo(bar)baz)tail") == "foo(bar)baztail"   # stray ) dropped
+    assert rc._balance("N-(4-cyanobenzyl") == "N-(4-cyanobenzyl)"  # missing ) appended
+    assert rc._balance("a(b[c]d)e") == "a(b[c]d)e"                 # already balanced, untouched
+    # a spurious ")" OCR'd after cyano no longer truncates the rest of the name
+    assert rc.deobfuscate("N-(4-Cyam)benzyl)-1-(oxo)") == "N-(4-cyanobenzyl)-1-(oxo)"
+    # duplicate EXAMPLE heads (a compound block + a later MS/NMR re-run) collapse to
+    # the record whose name paragraph is the real (longer) chemical name
+    dup = ("<p>EXAMPLE 9</p><p>(2S,4R)-N-(4-cyanobenzyl)pyrrolidine-2-carboxamide</p>"
+           "<p>MS (m/z): 500.1 [M+H]+</p><p>Example 9</p><p>MS (m/z): 500.1 [M+l]+</p>")
+    drecs = rc.example_records(dup)
+    assert len(drecs) == 1 and drecs[0]["name"].startswith("(2S,4R)-N-(4-cyanobenzyl)")
     # EXAMPLE records are pulled with their name + last reported [M+H]+
     recs = rc.example_records(_SYNTH_PATENT)
     assert [r["example"] for r in recs] == ["EXAMPLE 1", "EXAMPLE 2"]

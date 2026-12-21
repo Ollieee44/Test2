@@ -106,7 +106,27 @@ def example_records(text: str) -> list[dict]:
         recs.append({"example": paras[idx], "name": name,
                      "mh": masses[-1] if masses else None,
                      "activity": extract_activity(block)})
-    return recs
+    # the same EXAMPLE number can head two blocks: the compound definition and a
+    # later characterisation re-run (whose "name" paragraph is an MS/NMR line, not
+    # a structure). Keep, per number, the record whose name looks most like a
+    # chemical name (longest after trimming), and preserve first-seen order.
+    best: dict[str, dict] = {}
+    for r in recs:
+        m = re.search(r"(\d+)", r["example"])
+        key = m.group(1) if m else r["example"]
+        cur = best.get(key)
+        if cur is None or len(r["name"].strip()) > len(cur["name"].strip()):
+            best[key] = r
+    seen = set()
+    out = []
+    for r in recs:
+        m = re.search(r"(\d+)", r["example"])
+        key = m.group(1) if m else r["example"]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(best[key])
+    return out
 
 
 # ------------------------------------------------------------ de-obfuscation ----
@@ -117,7 +137,10 @@ _LIG = [("tli", "th"), ("pli", "ph"), ("cli", "ch"), ("fli", "fl")]
 _WORDFIX = [
     ("pyndin", "pyridin"), ("pyridi n", "pyridin"), ("pynmidin", "pyrimidin"),
     ("pynmidni", "pyrimidin"), ("pyrimidni", "pyrimidin"),
-    ("Cyam)", "Cyano)"), ("cyam)", "cyano)"),
+    # cyano with a spurious OCR ")" inserted after it: "(4-Cyam)benzyl)" is really
+    # "(4-cyanobenzyl)" -- drop the stray paren so _balance keeps the whole name
+    ("Cyam)", "cyano"), ("cyam)", "cyano"), ("Cyano)", "cyano"), ("cyano)", "cyano"),
+    ("1)ifl", "Difl"),            # a leading "D" read as "1)" in difluoro...
     ("KthyI", "Ethyl"), ("Kthyl", "Ethyl"), ("KthyT", "Ethyl"),
     ("methoty", "methoxy"), ("snlfonimidoyl", "sulfonimidoyl"), ("snlfon", "sulfon"),
     # phenyl / cyclohexyl / butan OCR mangles, and digit-1 read for a terminal -yl
@@ -170,27 +193,28 @@ def extract_name(para: str) -> str:
 
 
 def _balance(s: str) -> str:
-    """Trim a trailing tail so round/square brackets end balanced."""
-    depth = 0
-    for i, c in enumerate(s):
+    """Repair round/square bracket balance in place. OCR routinely drops or adds a
+    single closing bracket in a long name; truncating at the first mismatch would
+    discard most of the structure, so instead drop an unmatched *closing* bracket
+    and append the closers still owed to unmatched *openers* (in LIFO order). The
+    mass gate catches any repair that lands on the wrong constitution."""
+    out: list[str] = []
+    stack: list[str] = []
+    for c in s:
         if c in "([":
-            depth += 1
+            stack.append(c)
+            out.append(c)
         elif c in ")]":
-            depth -= 1
-            if depth < 0:
-                return s[:i]
-    if depth == 0:
-        return s
-    last = 0
-    depth = 0
-    for i, c in enumerate(s):
-        if c in "([":
-            depth += 1
-        elif c in ")]":
-            depth -= 1
-        if depth == 0:
-            last = i + 1
-    return s[:last] if last else s
+            want = "(" if c == ")" else "["
+            if stack and stack[-1] == want:
+                stack.pop()
+                out.append(c)
+            # else: drop the unmatched / mismatched closer
+        else:
+            out.append(c)
+    while stack:                                   # close what is still open
+        out.append(")" if stack.pop() == "(" else "]")
+    return "".join(out)
 
 
 def deobfuscate(name: str) -> str:
@@ -251,7 +275,8 @@ def strip_stereo(s: str) -> str:
     s = re.sub(r'\(-+', '(', s)       # "(-4-" left by a removed descriptor -> "(4-"
     s = re.sub(r',-', ',', s)
     s = re.sub(r'^-+', '', s).replace("()", "")
-    return s
+    # removing a descriptor group can leave a paren unmatched ("amino))"): re-balance
+    return _balance(s)
 
 
 # ----------------------------------------------------- name -> structure (opt) ----
