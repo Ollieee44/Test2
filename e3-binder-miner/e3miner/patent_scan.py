@@ -343,8 +343,10 @@ def main(argv=None) -> int:
         description="Scan patents for the E3 recruiter warhead(s) they disclose "
                     "(VHL, CRBN, MDM2, IAP, KLHDC2, DCAF1, DCAF15, DCAF16, RNF114), "
                     "from their full text; optionally reconstruct the examples.")
-    p.add_argument("patents", nargs="+",
-                   help="patent publication numbers, e.g. WO2026215237A1 US10787443B2")
+    p.add_argument("patents", nargs="*",
+                   help="patent publication numbers, e.g. WO2026215237A1 US10787443B2 "
+                        "(optional when --pdf-dir is given: then every PDF in that "
+                        "folder is scanned, its number read from the filename)")
     p.add_argument("-o", "--out", help="output directory for patents.json + summary.md")
     p.add_argument("--cache", default=str(Path.home() / ".cache" / "e3miner"),
                    help="HTTP cache directory (default ~/.cache/e3miner)")
@@ -358,6 +360,14 @@ def main(argv=None) -> int:
                         "+ tesseract only for scanned/raster tables). With a single "
                         "patent it is paired directly; otherwise paired by the "
                         "patent number appearing in the filename.")
+    p.add_argument("--pdf-dir", metavar="DIR",
+                   help="folder of patent PDFs: each is paired to its patent by the "
+                        "number in its filename, and (when no patents are named) all "
+                        "of them are scanned. Lets you drop PDFs in a folder and scan "
+                        "them without retyping numbers.")
+    p.add_argument("--list-pdfs", action="store_true",
+                   help="just list the PDFs discovered in --pdf-dir (number -> file) "
+                        "and exit, without scanning")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args(argv)
 
@@ -365,25 +375,57 @@ def main(argv=None) -> int:
                          format="%(levelname)s %(name)s: %(message)s")
     # accept comma- or space-separated tokens
     pats = [tok for raw in a.patents for tok in raw.replace(",", " ").split() if tok]
-    http = Http(cache_dir=a.cache)
 
-    # pair each --pdf to a patent: single patent + single pdf -> direct; else by
-    # the patent number (digits) appearing in the filename.
+    # discover PDFs in --pdf-dir (number read from each filename)
+    discovered: list[tuple[str, str]] = []
+    if a.pdf_dir:
+        from . import patent_tables
+        discovered = patent_tables.discover_pdfs(a.pdf_dir)
+    if a.list_pdfs:
+        if not discovered:
+            print(f"no PDFs with a recognisable patent number in {a.pdf_dir!r}")
+        else:
+            print(f"{len(discovered)} patent PDF(s) in {a.pdf_dir!r}:")
+            for pn, path in discovered:
+                print(f"  {pn:18s}  {Path(path).name}")
+        return 0
+
+    # pair each named --pdf to a patent: single patent + single pdf -> direct;
+    # else by the patent number appearing in the filename.
     pdfs: dict[str, str] = {}
+
+    def _match_pdf(path: str):
+        base = re.sub(r"[^A-Za-z0-9]+", "", Path(path).name).upper()
+        for pn in pats:
+            key = re.sub(r"[^A-Za-z0-9]+", "", pn).upper()
+            if key and key in base:
+                return pn
+        return None
+
     if a.pdf:
         if len(pats) == 1 and len(a.pdf) == 1:
             pdfs[pats[0]] = a.pdf[0]
         else:
             for path in a.pdf:
-                base = re.sub(r"[^A-Za-z0-9]+", "", Path(path).name).upper()
-                for pn in pats:
-                    key = re.sub(r"[^A-Za-z0-9]+", "", pn).upper()
-                    digits = re.sub(r"\D", "", pn)
-                    if key in base or (len(digits) >= 6 and digits in base):
-                        pdfs[pn] = path
-                        break
+                pn = _match_pdf(path)
+                if pn:
+                    pdfs[pn] = path
                 else:
                     print(f"  (--pdf {path}: no patent number matched; ignored)")
+
+    # fold in discovered PDFs: add their patents when none were named, and pair
+    # any discovered file to a requested patent it matches.
+    if discovered:
+        if not pats:
+            pats = [pn for pn, _ in discovered]
+        for pn, path in discovered:
+            pdfs.setdefault(pn, path)
+
+    if not pats:
+        p.error("no patents given and none discovered in --pdf-dir "
+                "(name files like WO2026215237A1.pdf, or pass patent numbers)")
+
+    http = Http(cache_dir=a.cache)
 
     def prog(i, n, stage, pn, c, err):
         print(f"[{i}/{n}] {pn} -> {c} E3{' ('+err+')' if err else ''}", flush=True)

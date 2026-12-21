@@ -9,26 +9,31 @@ on linearisation), so the PDF is the way to recover it.
 
 1. In GitHub, open this `patents/` folder → **Add file ▸ Upload files**.
 2. Drag the PDF in and commit. (The web uploader allows files up to **25 MB**; for
-   larger PDFs use `git`/Git LFS or paste a direct URL instead — see below.)
-3. Go to **Actions ▸ Patent warhead scan ▸ Run workflow**, enter the patent
-   number, and either name the file in the **pdf** box or leave it blank to
-   auto-match a file here by the patent number. Tick **reconstruct** to also merge
-   the activity onto rebuilt structures.
+   larger PDFs use `git`/Git LFS, or paste a direct URL at run time — see below.)
+3. Go to **Actions ▸ Patent warhead scan ▸ Run workflow**. **Leave _patents_
+   blank to scan every PDF here**, or type specific numbers to scan a selection —
+   their PDFs are paired automatically. Tick **reconstruct** to also merge the
+   activity onto rebuilt structures.
 
-The run's `patent-warhead-scan` artifact then includes `activity_<patent>.csv`,
-the cropped `tables_<patent>/*.png`, and (with reconstruct) the activity in the
+Every run's **job summary** opens with a *"Patent PDFs available in `patents/`"*
+list, so you can see what is here and what the numbers are without opening files.
+
+The run's `patent-warhead-scan` artifact includes `activity_<patent>.csv`, the
+cropped `tables_<patent>/*.png`, and (with reconstruct) the activity folded into
 `reconstructions.{csv,sdf,xlsx,html}`.
-
-## Alternatives to committing a file
-
-- **Direct URL:** paste a direct-download PDF link into the workflow's **pdf**
-  box; the job fetches it. (Note: WO/PCT applications are generally *not* openly
-  downloadable — Google doesn't mirror them and Patentscope blocks bots — so a URL
-  works mainly for US-grant PDFs or a file you host yourself.)
-- **Run locally:** `python -m e3miner.patent_scan <PN> --pdf <file.pdf> --reconstruct -o out`.
 
 ## Naming
 
-Name the file so the patent number appears in it (e.g. `WO2026215237A1.pdf`); that
-is what blank-box auto-matching keys on. These PDFs are large and committed only
-for convenience — delete ones you no longer need.
+Name the file so the patent number shows (e.g. `WO2026215237A1.pdf`); a messy
+prefix is fine (`…-WO2026215237A1_almirall.pdf` still resolves). Files with no
+recognisable number are ignored. These PDFs are large and committed only for
+convenience — delete ones you no longer need.
+
+## Alternatives
+
+- **Direct URL:** put the patent number in *patents* and a direct-download link in
+  *pdf_url*; the job fetches it into this folder. (WO/PCT applications are
+  generally *not* openly downloadable, so a URL works mainly for US-grant PDFs or a
+  file you host yourself.)
+- **Run locally:** `python -m e3miner.patent_scan --pdf-dir patents --reconstruct -o out`
+  (scans this whole folder), or `... <PN> --pdf <file.pdf> ...` for one file.

@@ -1039,6 +1039,24 @@ def test_patent_tables_text_functions():
     assert pt._norm_metric("DCso") == "DC50" and pt._norm_metric("D max") == "Dmax"
 
 
+def test_patent_tables_discovery(tmp_path):
+    """Patent number parsed from messy filenames, and folder discovery."""
+    from e3miner import patent_tables as pt
+    f = pt.patent_number_from_filename
+    assert f("WO2026215237A1.pdf") == "WO2026215237A1"
+    assert f("7ffb-WO2026215237A1_Almirall_STAT6.pdf") == "WO2026215237A1"
+    assert f("US10787443B2.pdf") == "US10787443B2"
+    assert f("random-notes.pdf") is None
+    # discovery: only *.pdf with a recognisable number, sorted by number
+    (tmp_path / "US10787443B2.pdf").write_bytes(b"%PDF-1.4\n")
+    (tmp_path / "WO2026215237A1.pdf").write_bytes(b"%PDF-1.4\n")
+    (tmp_path / "notes.pdf").write_bytes(b"%PDF-1.4\n")      # skipped: no number
+    (tmp_path / "WO2026215237A1.txt").write_bytes(b"x")      # skipped: not a pdf
+    found = pt.discover_pdfs(str(tmp_path))
+    assert [pn for pn, _ in found] == ["US10787443B2", "WO2026215237A1"]
+    assert pt.discover_pdfs(str(tmp_path / "nope")) == []
+
+
 def test_patent_tables_extract_and_merge(tmp_path):
     """End-to-end extract on a tiny synthetic PDF (gated on pymupdf), then the
     example-number merge onto reconstruction rows."""

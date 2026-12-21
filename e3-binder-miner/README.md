@@ -357,6 +357,12 @@ structure (inline text readings are never overwritten). Outputs:
 `activity_<patent>.csv` (every scored example), `tables_<patent>/table_p*.png`
 (cropped images), and a legend + sample in `summary.md`.
 
+Point `--pdf-dir DIR` at a folder of PDFs instead to scan them in bulk: each is
+paired to its patent by the number in its filename (`WO2026215237A1.pdf`, a messy
+prefix is fine), and with no patent numbers named, every PDF in the folder is
+scanned. `--pdf-dir DIR --list-pdfs` just prints what was found. This is what lets
+the GitHub workflow scan uploaded PDFs without retyping numbers.
+
 Needs `pymupdf`; Tesseract (`pytesseract` + the `tesseract` binary) is needed only
 for the OCR fallback. Like reconstruction this is best-effort and isolated — a
 missing dependency or an unreadable PDF reports itself and never fails the base
