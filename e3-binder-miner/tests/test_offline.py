@@ -915,7 +915,8 @@ _SYNTH_PATENT = (
     "<p id='p1'>Some preamble to ignore.</p>"
     "<p id='p2'>EXAMPLE 1</p>"
     "<p id='p3'>l-metlivlpyrrolidin-2-one</p>"
-    "<p id='p4'>To a solution of the amine was added ... to give the title compound.</p>"
+    "<p id='p4'>To a solution of the amine was added ... to give the title compound. "
+    "This compound showed a DC50 of 5 nM and a Dmax = 92 %.</p>"
     "<p id='p5'>MS (m/z): 100.1 [M+H]<sup>+</sup></p>"
     "<p id='p6'>EXAMPLE 2</p>"
     "<p id='p7'>(2S,4R)-4-hydroxypyrrolidine-2-carboxamideObtained as a solid.</p>"
@@ -945,6 +946,57 @@ def test_reconstruct_text_functions():
     assert recs[0]["name"] == "l-metlivlpyrrolidin-2-one" and recs[0]["mh"] == 100.1
     assert recs[1]["mh"] is None                           # no MS line in that block
     assert rc.example_records("plain text, no <p> tags") == []
+    # inline biological activity is pulled from the block (metric/relation/value/unit),
+    # with canonical metric casing; none is invented where the text has none
+    acts = recs[0]["activity"]
+    assert {(a["metric"], a["relation"], a["value"], a["unit"]) for a in acts} == {
+        ("DC50", "=", "5", "nM"), ("Dmax", "=", "92", "%")}
+    assert rc.activity_str(acts) == "DC50=5 nM; Dmax=92 %"
+    assert recs[1]["activity"] == []
+    ex = rc.extract_activity("IC50 value < 0.3 uM; Ki of 10 nM; no DC50 here")
+    assert ("IC50", "<", "0.3", "uM") in {
+        (a["metric"], a["relation"], a["value"], a["unit"]) for a in ex}
+    assert any(a["metric"] == "Ki" and a["relation"] == "=" for a in ex)
+
+
+def test_reconstruct_exports(tmp_path):
+    """SDF / xlsx / HTML writers, each gated on its optional dependency."""
+    from e3miner import reconstruct as rc, chem
+    rows = [
+        {"patent": "WO-X", "example": "Example 1", "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+         "obs_mh": 181.0, "calc_mh": 181.05, "verified": True, "stereo_kept": False,
+         "recruiter_e3": "VHL", "mw": 180.04, "activity_str": "DC50=5 nM; Dmax=92 %"},
+        {"patent": "WO-X", "example": "Example 2", "smiles": "c1ccccc1",
+         "obs_mh": None, "calc_mh": None, "verified": False, "stereo_kept": False,
+         "recruiter_e3": "", "mw": 78.05, "activity_str": ""},
+    ]
+    # export_rows flattens [(patent, summary), ...] down to structure rows only
+    flat = rc.export_rows([("WO-X", {"results": [
+        {"example": "E1", "smiles": "C", "mw": 16.0, "verified": True},
+        {"example": "E2", "smiles": "", "mw": None},        # dropped: no SMILES
+    ]})])
+    assert len(flat) == 1 and flat[0]["patent"] == "WO-X" and flat[0]["example"] == "E1"
+
+    if chem.HAVE_RDKIT:
+        n = rc.write_sdf(rows, tmp_path / "x.sdf")
+        assert n == 2
+        sdf = (tmp_path / "x.sdf").read_text()
+        assert ">  <Activity>" in sdf and "DC50=5 nM" in sdf and ">  <SMILES>" in sdf
+        n = rc.write_html(rows, tmp_path / "x.html")
+        assert n == 2
+        html = (tmp_path / "x.html").read_text()
+        assert "<svg" in html and "DC50=5 nM" in html and "mass-verified" in html
+    try:
+        import openpyxl  # noqa: F401
+    except Exception:                                      # noqa: BLE001
+        openpyxl = None
+    if openpyxl is not None:
+        n = rc.write_xlsx(rows, tmp_path / "x.xlsx", with_images=chem.HAVE_RDKIT)
+        assert n == 2 and (tmp_path / "x.xlsx").exists()
+        wb = openpyxl.load_workbook(tmp_path / "x.xlsx")
+        ws = wb.active
+        header = [c.value for c in ws[1]]
+        assert "SMILES" in header and "activity" in header
 
 
 def test_reconstruct_end_to_end():
@@ -966,8 +1018,79 @@ def test_reconstruct_end_to_end():
         assert s["available"] is False and s["total"] == 2 and "reason" in s
 
 
+def test_patent_tables_text_functions():
+    """Legend parsing + activity labelling (no PDF needed)."""
+    from e3miner import patent_tables as pt
+    legend = pt.parse_legend(
+        "A = Compounds with DCso < 50 nM and Dmax > 90%\n"
+        "B = Compounds with DC50 < 250 nM and Dmax > 70%\n"
+        "random prose that is not a legend line\n"
+        "D = Compounds with DCso > 1000 nM and/or Dmax < 50%")
+    assert set(legend) == {"A", "B", "D"}
+    assert legend["A"]["dc50_nM"] == "<50" and legend["A"]["dmax_pct"] == ">90"
+    assert legend["D"]["dc50_nM"] == ">1000"
+    # categorical label decodes the grade to its range
+    assert pt.activity_label({"category": "A", "dc50_nM": "<50", "dmax_pct": ">90"}) \
+        == "A (DC50<50 nM; Dmax>90%)"
+    # a numeric reading wins over any category
+    assert pt.activity_label({"category": "B", "DC50": "120", "Dmax": "85"}) \
+        == "DC50=120; Dmax=85"
+    assert pt.activity_label({}) == ""
+    assert pt._norm_metric("DCso") == "DC50" and pt._norm_metric("D max") == "Dmax"
+
+
+def test_patent_tables_extract_and_merge(tmp_path):
+    """End-to-end extract on a tiny synthetic PDF (gated on pymupdf), then the
+    example-number merge onto reconstruction rows."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        r = pt.extract_tables("/nonexistent.pdf")
+        assert r["available"] is False and "reason" in r
+        return
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Table 1. Biological activity results.")
+    page.insert_text((72, 90), "A = Compounds with DCso < 50 nM and Dmax > 90%")
+    page.insert_text((72, 108), "D = Compounds with DCso > 1000 nM and/or Dmax < 50%")
+    # a simple two-column Example/grade list (reading-order text fallback)
+    y = 140
+    for ex, grade in [(1, "D"), (2, "A"), (3, "A"), (4, "D"), (5, "A"),
+                      (6, "D"), (7, "A")]:
+        page.insert_text((72, y), str(ex)); page.insert_text((140, y), grade)
+        y += 16
+    pdf = tmp_path / "synth.pdf"
+    doc.save(str(pdf))
+
+    res = pt.extract_tables(str(pdf), out_dir=str(tmp_path / "crops"))
+    assert res["available"] and len(res["rows"]) == 7
+    assert res["by_example"][2]["category"] == "A"
+    assert res["by_example"][2]["dc50_nM"] == "<50"
+    assert res["images"]                                   # a crop PNG was written
+
+    # merge onto reconstruction-style rows by EXAMPLE number
+    from e3miner import patent_scan as ps
+    recon = {"results": [
+        {"example": "EXAMPLE 2", "smiles": "C", "activity_str": ""},
+        {"example": "EXAMPLE 1", "smiles": "C", "activity_str": "DC50=9 nM"},  # kept
+    ]}
+    n = ps._merge_table_activity(recon, res)
+    assert n == 1                                          # only EXAMPLE 2 filled
+    r2 = next(r for r in recon["results"] if r["example"] == "EXAMPLE 2")
+    assert r2["activity_str"].startswith("A (") and r2["activity_source"] == "table"
+    r1 = next(r for r in recon["results"] if r["example"] == "EXAMPLE 1")
+    assert r1["activity_str"] == "DC50=9 nM"              # inline reading preserved
+
+
 if __name__ == "__main__":
+    import inspect
+    import tempfile
+    from pathlib import Path
     for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
+        if name.startswith("test_") and callable(fn):
+            if "tmp_path" in inspect.signature(fn).parameters:
+                with tempfile.TemporaryDirectory() as d:
+                    fn(Path(d))
+            else:
+                fn()
             print("ok", name)

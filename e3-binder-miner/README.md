@@ -304,9 +304,26 @@ The mass match is the **trust gate**: a structure is reported *verified* only wh
 it parses *and* its mass matches; stereo doesn't change the formula, so an
 irreparably mangled descriptor is stripped and the correct constitution is still
 recovered. Each verified SMILES is then profiled through `chem.py` (properties,
-recruiter warhead, triage). Output: a table in `summary.md` and a
-`reconstructions.csv` (patent, example, obs/calc `[M+H]+`, verified, recruiter,
-SMILES).
+recruiter warhead, triage).
+
+**Biological activity** written *inline* in an example's body text (`IC50`, `EC50`,
+`DC50`, `Dmax`, `Kd`, `Ki`, … with a value and unit) is pulled alongside the
+structure and carried into every output. Note that many degrader patents render
+their potency **table as an image**, which the text feed does not capture — the
+extractor reports only what is written in the text, and invents nothing where
+there is none (so an image-only patent shows no activity here).
+
+**Outputs** (under `-o DIR`): a table in `summary.md`; `reconstructions.csv`
+(patent, example, obs/calc `[M+H]+`, verified, recruiter, MW, activity, SMILES);
+`reconstructions.sdf` — an **SD file** with every field as an SD tag (incl.
+`SMILES` and `Activity`), for direct import into RDKit, KNIME, DataWarrior,
+ChemDraw, Vortex, etc.; `reconstructions.xlsx` — an **Excel** sheet with a 2D
+depiction thumbnail per row plus all data and SMILES; and
+`reconstructions.html` — a self-contained **interactive viewer** (a grid of 2D
+depictions with a live text filter, verified-only toggle and MW sort; no server,
+no external assets — just open it in a browser). The SDF and HTML need RDKit and
+the xlsx needs openpyxl; if an extra is missing that one file is skipped with a
+note and the rest are still written.
 
 This is an **optional** layer: it needs the extras OPSIN (`pip install py2opsin`,
 which also needs Java) and RDKit. Without them the scan still runs and
@@ -315,6 +332,38 @@ the source full text — on the SureChEMBL OCR of the STAT6 patent it reconstruc
 about one example in six, and in that run **every** reconstruction that had a
 checkable mass matched it (no false structures). A cleaner full-text source would
 recover more.
+
+### Biological-activity table from the PDF (`--pdf`)
+
+Degrader patents usually publish their per-example potency as a **table** that the
+plain-text feeds drop (it is a page image, or the layout is lost when the PDF is
+linearised). Point `--pdf` at the patent's PDF and `patent_tables.py` reads that
+table straight from the document:
+
+```bash
+python -m e3miner.patent_scan WO2026215237A1 --pdf WO2026215237A1.pdf --reconstruct -o runs/scan
+```
+
+It locates the activity-table pages, then extracts them **vector-first**
+(`pymupdf.find_tables()`, exact, no OCR) and falls back to **Tesseract OCR** on a
+rendered image only when a page has no text layer (scanned/raster). Both activity
+shapes are handled: **numeric** columns (`Example | DC50 (nM) | Dmax (%)`) are
+parsed from the header; a **categorical** grade (`A`/`B`/`C`/`D`) is decoded using
+the patent's own legend (e.g. *"A = DC50 < 50 nM and Dmax > 90%"*) into its
+DC50/Dmax range. Each table region is also **cropped to a PNG** ("the table as an
+image"). Readings are keyed by EXAMPLE number and **merged onto the reconstructed
+structures**, so the grade/value flows into the CSV/SDF/xlsx/HTML alongside each
+structure (inline text readings are never overwritten). Outputs:
+`activity_<patent>.csv` (every scored example), `tables_<patent>/table_p*.png`
+(cropped images), and a legend + sample in `summary.md`.
+
+Needs `pymupdf`; Tesseract (`pytesseract` + the `tesseract` binary) is needed only
+for the OCR fallback. Like reconstruction this is best-effort and isolated — a
+missing dependency or an unreadable PDF reports itself and never fails the base
+scan. **Honest limit:** a patent that only publishes *binned* activity (as the
+STAT6 patent does — 421 examples graded A–D, no numeric values) yields the grade
+and its decoded range, which is the most the document contains; there is no exact
+`DC50 = x nM` to recover.
 
 ## Patent chemistry via SureChEMBL
 
