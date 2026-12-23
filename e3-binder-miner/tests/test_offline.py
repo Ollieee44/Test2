@@ -1009,7 +1009,12 @@ def test_reconstruct_exports(tmp_path):
          "obs_mh": 181.0, "calc_mh": 181.05, "verified": True, "stereo_kept": False,
          "recruiter_e3": "VHL", "warhead": "VHL (hydroxyproline)",
          "warhead_tier": "canonical", "mw": 180.04, "logp": 1.2, "hbd": 1, "hba": 4,
-         "tpsa": 63.6, "activity_str": "DC50=5 nM; Dmax=92 %", "activity_category": "A"},
+         "tpsa": 63.6, "activity_str": "DC50=5 nM; Dmax=92 %", "activity_category": "A",
+         "warhead_smiles": "[*]NC(=O)C1CC(O)CN1", "linker_smiles": "[*]CCOCC",
+         "linker_length": 5, "inchikey": "BSYNRYMUTXBXSQ-UHFFFAOYSA-N",
+         "chembl_id": "CHEMBL25", "chembl_activity": "IC50 median 12 nM (n=4)",
+         "chembl_targets": "Cyclooxygenase-1", "chembl_max_phase": "4.0",
+         "chembl_url": "https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL25/"},
         {"patent": "WO-X", "example": "Example 2", "smiles": "c1ccccc1",
          "obs_mh": None, "calc_mh": None, "verified": False, "stereo_kept": False,
          "recruiter_e3": "", "warhead": "", "warhead_tier": "", "mw": 78.05,
@@ -1029,6 +1034,10 @@ def test_reconstruct_exports(tmp_path):
         sdf = (tmp_path / "x.sdf").read_text()
         assert ">  <Activity>" in sdf and "DC50=5 nM" in sdf and ">  <SMILES>" in sdf
         assert ">  <warhead>" in sdf and ">  <ActivityCategory>" in sdf and ">  <tpsa>" in sdf
+        # decomposition + InChIKey + ChEMBL carried into the SD tags
+        assert ">  <warhead_SMILES>" in sdf and ">  <linker_SMILES>" in sdf
+        assert ">  <InChIKey>" in sdf and ">  <ChEMBL_ID>" in sdf and "CHEMBL25" in sdf
+        assert ">  <ChEMBL_activity>" in sdf and ">  <ChEMBL_targets>" in sdf
         n = rc.write_html(rows, tmp_path / "x.html")
         assert n == 2
         html = (tmp_path / "x.html").read_text()
@@ -1040,6 +1049,16 @@ def test_reconstruct_exports(tmp_path):
         # per-card data attributes drive the filters
         assert 'data-wh="VHL (hydroxyproline) · canonical"' in html
         assert 'data-cat="A"' in html and 'data-tpsa="63.6"' in html
+        # #5 decomposition: linker filter/sort + per-card warhead/linker split
+        assert 'data-k="linker"' in html and 'data-linker="5.0"' in html
+        assert "warhead · linker split" in html
+        # #9 substructure search + #10 export/copy controls
+        assert 'id="smarts"' in html and "RDKit_minimal.js" in html
+        assert 'id="dlcsv"' in html and 'id="copyall"' in html and 'class="copy"' in html
+        # #3 ChEMBL: link, activity line, targets, and the ChEMBL-only filter
+        assert "CHEMBL25" in html and "IC50 median 12 nM" in html
+        assert "Cyclooxygenase-1" in html and 'id="chonly"' in html
+        assert 'data-chembl="CHEMBL25"' in html
     try:
         import openpyxl  # noqa: F401
     except Exception:                                      # noqa: BLE001
@@ -1053,6 +1072,9 @@ def test_reconstruct_exports(tmp_path):
         assert "SMILES" in header and "activity" in header
         assert "warhead" in header and "TPSA" in header and "HBD" in header \
             and "activity grade" in header
+        assert "warhead SMILES" in header and "linker length" in header \
+            and "InChIKey" in header and "ChEMBL id" in header \
+            and "ChEMBL targets" in header
 
 
 def test_reconstruct_end_to_end():
@@ -1122,6 +1144,103 @@ def test_example_names_from_pdf(tmp_path):
     # through the normal cleanup the locant hyphen survives (space is collapsed)
     from e3miner import reconstruct as rc
     assert "pyrimidine-2-carboxamide" in rc.deobfuscate(rc.extract_name(names[7]))
+
+
+def test_decompose_warhead_linker():
+    """A degrader splits at its recruiter warhead into warhead + linker/target,
+    with a linker length; a non-degrader does not decompose. Gated on RDKit."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    # a VHL PROTAC: VH032 warhead + PEG/diamine linker + thiazole-piperazine ligand
+    protac = ("CC(C)(C)c1ncc(CN2CCN(C(=O)COCCOCCOCCC(=O)NCCCCNC(=O)C3CC(O)CN3"
+              "C(=O)C(NC(=O)c3ccccc3)C(C)(C)C)CC2)s1")
+    d = chem.decompose(protac)
+    assert d and d["warhead_e3"] == "VHL"
+    # the warhead fragment keeps the hydroxyproline recruiter; the rest is larger
+    assert chem.recruiter_e3(d["warhead"].replace("*", "[H]")) == "VHL" \
+        or "O" in d["warhead"]
+    assert d["n_rest_atoms"] > 10 and isinstance(d["linker_length"], int)
+    assert d["linker_length"] >= 1
+    # a plain aromatic with no recruiter warhead does not decompose
+    assert chem.decompose("c1ccccc1O") == {}
+    # a glutarimide CRBN degrader also splits
+    crbn = "O=C1CCC(N2C(=O)c3cccc(OCCCCCCNC(=O)Cc4ccccc4)c3C2=O)C(=O)N1"
+    dc = chem.decompose(crbn)
+    assert dc and dc["warhead_e3"] == "CRBN"
+
+
+def test_reconstruct_image_ocr_source():
+    """A SMILES read from a structure drawing is a third source: it is used where
+    the name feeds don't verify, carries source 'image-ocr', and is mass-gated.
+    Needs only RDKit (no OPSIN -- the SMILES is already a structure)."""
+    from e3miner import reconstruct as rc, chem
+    if not chem.HAVE_RDKIT:
+        return
+    # no name text at all; EXAMPLE 1 comes only from the drawing
+    img = {1: "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1"}      # thalidomide core
+    s = rc.reconstruct_patent("", analyse=False, image_smiles=img)
+    by = {r["example"]: r for r in s["results"]}
+    assert "EXAMPLE 1" in by
+    assert by["EXAMPLE 1"]["smiles"] and by["EXAMPLE 1"]["source"] == "image-ocr"
+    assert s["sources"].get("image-ocr") == 1
+    # a verified SureChEMBL name short-circuits the image source
+    if rc.opsin_available():
+        s2 = rc.reconstruct_patent("<p>EXAMPLE 2</p><p>benzene</p>", analyse=False,
+                                   image_smiles={2: "CCO"})
+        assert next(r for r in s2["results"] if r["example"] == "EXAMPLE 2")["source"] \
+            == "surechembl"
+
+
+def test_structure_ocr_extraction(tmp_path):
+    """Image extraction maps a structure-sized drawing to its EXAMPLE header and
+    filters out full-page scans. Needs PyMuPDF + RDKit; the recogniser itself
+    (DECIMER) is optional and not required for this test."""
+    from e3miner import structure_ocr as so, chem
+    if not (so.pymupdf_available() and chem.HAVE_RDKIT):
+        return
+    import pymupdf
+    from rdkit import Chem
+    from rdkit.Chem.Draw import rdMolDraw2D
+    m = Chem.MolFromSmiles("O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1")
+    d = rdMolDraw2D.MolDraw2DCairo(340, 250); d.DrawMolecule(m); d.FinishDrawing()
+    doc = pymupdf.open(); pg = doc.new_page(width=595, height=842)
+    pg.insert_text((80, 80), "EXAMPLE 4", fontsize=12)
+    pg.insert_image(pymupdf.Rect(120, 120, 460, 370), stream=d.GetDrawingText())
+    p = tmp_path / "s.pdf"; doc.save(str(p)); doc.close()
+    imgs = so.extract_structure_images(str(p))
+    assert len(imgs) == 1 and imgs[0]["example"] == 4 and imgs[0]["png"][:4] == b"\x89PNG"
+    # no recogniser installed -> example_smiles_from_pdf is a safe no-op
+    if not so.recognizer_available():
+        assert so.example_smiles_from_pdf(str(p)) == {}
+
+
+def test_chembl_offline_summaries():
+    """Unit-only ChEMBL helpers (no network): unit conversion, activity summary,
+    and export flattening."""
+    from e3miner import chembl
+    assert chembl._to_nm(5, "uM") == 5000.0
+    assert chembl._to_nm(1, "mM") == 1e6
+    assert chembl._to_nm("x", "nM") is None
+    acts = [
+        {"standard_type": "IC50", "standard_value": "10", "standard_units": "nM",
+         "target_chembl_id": "CHEMBL1"},
+        {"standard_type": "IC50", "standard_value": "30", "standard_units": "nM",
+         "target_chembl_id": "CHEMBL1"},
+        {"standard_type": "Kd", "standard_value": "1", "standard_units": "uM",
+         "target_chembl_id": "CHEMBL2"},
+    ]
+    summ = chembl.summarise_activities(acts)
+    # Kd outranks IC50 in the potency priority, so it is the chosen line
+    assert summ["best"]["type"] == "Kd" and summ["n_activities"] == 3
+    assert "Kd median" in summ["activity_summary"]
+    assert summ["target_ids"][0] == "CHEMBL1"             # most-measured target first
+    flat = chembl._flatten({"chembl_id": "CHEMBL468", "activity_summary": "Ki median 8 nM",
+                            "targets": ["Protein cereblon"], "max_phase": 4.0,
+                            "chembl_url": "u"})
+    assert flat["chembl_id"] == "CHEMBL468" and flat["chembl_targets"] == "Protein cereblon"
+    assert flat["chembl_max_phase"] == "4.0"
+    assert chembl._flatten({})["chembl_id"] == ""
 
 
 def test_patent_tables_text_functions():

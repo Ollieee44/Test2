@@ -147,6 +147,100 @@ def recruiter_detail(smiles: str) -> tuple[str, str, str]:
     return ("", "", "")
 
 
+def _first_handle_match(m):
+    """(handle name, E3, tier, matched-atom tuple) of the first recognised
+    recruiter warhead in an RDKit mol, or None."""
+    for name, e3, pat, tier in _handle_smarts():
+        hit = m.GetSubstructMatch(pat)
+        if hit:
+            return name, e3, tier, pat, hit
+    return None
+
+
+def _linker_length(rest, dummy_idx):
+    """Acyclic bond count from a fragment's attachment point (a dummy atom left by
+    the warhead cut) to the nearest ring atom of that fragment -- i.e. how long the
+    linker is before the target-ligand scaffold begins. None if the fragment has no
+    ring or no attachment dummy."""
+    ri = rest.GetRingInfo()
+    ring_atoms = {a for ring in ri.AtomRings() for a in ring}
+    if not ring_atoms or dummy_idx is None:
+        return None
+    best = None
+    for ra in ring_atoms:
+        try:
+            path = Chem.GetShortestPath(rest, dummy_idx, ra)
+        except Exception:  # noqa: BLE001
+            continue
+        if not path:
+            continue
+        # count bonds between the dummy and the first ring atom reached, excluding
+        # the ring atom itself and the dummy marker
+        acyclic = [a for a in path if a not in ring_atoms and a != dummy_idx]
+        length = len(acyclic) + 1  # bonds = intermediate atoms + the bond into the ring
+        if best is None or length < best:
+            best = length
+    return best
+
+
+def decompose(smiles: str) -> dict:
+    """Split a degrader into its E3 **warhead** and the **rest** (linker +
+    target-ligand), cutting the single acyclic bond that detaches the recognised
+    recruiter warhead while leaving it chemically intact.
+
+    Returns ``{}`` when no recruiter warhead is found or the molecule is a bare
+    warhead (nothing to split). Otherwise:
+      warhead        SMILES of the warhead fragment (``*`` marks the cut point)
+      rest           SMILES of the linker + target-ligand fragment
+      warhead_e3     E3 ligase the warhead recruits (VHL / CRBN ...)
+      warhead_tier   canonical / generalized (how much the match assumes)
+      linker_length  acyclic bonds from the cut to the rest's first ring, or None
+      n_rest_atoms   heavy atoms on the rest (target-side) fragment
+
+    This is a 2-way split (warhead vs. everything else), not a perfect 3-way
+    warhead/linker/target parse: isolating the target ligand from the linker needs
+    a second recognised binding head, which we don't assume. The linker length is
+    measured from the warhead to where the target scaffold's ring system starts.
+    """
+    if not (HAVE_RDKIT and smiles):
+        return {}
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return {}
+    found = _first_handle_match(m)
+    if not found:
+        return {}
+    name, e3, tier, pat, hit = found
+    W = set(hit)
+    # candidate cut bonds: single, acyclic, exactly one endpoint inside the warhead
+    cands = [b.GetIdx() for b in m.GetBonds()
+             if b.GetBondType() == Chem.BondType.SINGLE and not b.IsInRing()
+             and ((b.GetBeginAtomIdx() in W) ^ (b.GetEndAtomIdx() in W))]
+    best = None
+    for bidx in cands:
+        try:
+            fr = Chem.FragmentOnBonds(m, [bidx], addDummies=True)
+            frags = Chem.GetMolFrags(fr, asMols=True, sanitizeFrags=True)
+        except Exception:  # noqa: BLE001
+            continue
+        if len(frags) != 2:
+            continue
+        wh = [f for f in frags if f.HasSubstructMatch(pat)]
+        rest = [f for f in frags if not f.HasSubstructMatch(pat)]
+        if len(wh) != 1 or len(rest) != 1:
+            continue                      # cut must leave the warhead whole and alone
+        rsize = sum(1 for a in rest[0].GetAtoms() if a.GetAtomicNum() > 0)
+        if best is None or rsize > best[0]:
+            best = (rsize, wh[0], rest[0])
+    if best is None:
+        return {}                         # warhead present but no clean linker cut
+    rsize, wh_mol, rest_mol = best
+    dummy = next((a.GetIdx() for a in rest_mol.GetAtoms() if a.GetAtomicNum() == 0), None)
+    return {"warhead": Chem.MolToSmiles(wh_mol), "rest": Chem.MolToSmiles(rest_mol),
+            "warhead_e3": e3, "warhead_tier": tier,
+            "linker_length": _linker_length(rest_mol, dummy), "n_rest_atoms": rsize}
+
+
 def contained_handle(smiles: str) -> str:
     """Name of a known E3 recruiter warhead contained in the molecule, if any."""
     return recruiter_detail(smiles)[2]

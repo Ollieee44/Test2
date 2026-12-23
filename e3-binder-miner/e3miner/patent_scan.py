@@ -172,13 +172,17 @@ def _merge_table_activity(reconstruction: dict, tables: dict) -> int:
 
 
 def analyze(http, patent_number: str, reconstruct: bool = False,
-            pdf: str | None = None, table_crop_dir: str | None = None) -> dict:
+            pdf: str | None = None, table_crop_dir: str | None = None,
+            image_ocr: bool = False, chembl: bool = False) -> dict:
     """Scan one patent; return a flat result dict (see module docstring). With
     ``reconstruct=True`` also attempt to reconstruct the EXAMPLE structures from
     the same full text (optional, needs OPSIN+RDKit) under key ``reconstruction``.
     With ``pdf`` set, additionally extract the per-example biological-activity
     table from that PDF (key ``tables``) and merge its readings onto the
-    reconstructed structures by example number."""
+    reconstructed structures by example number. With ``image_ocr=True`` (and a
+    ``pdf``), also read the structure *drawings* the PDF embeds as a third
+    reconstruction source (needs the DECIMER recogniser; see
+    :mod:`structure_ocr`)."""
     text, meta = fetch_patent_text(http, patent_number)
     if not text:
         return {**meta, "flagged": False, "e3": [], "signatures": [],
@@ -203,7 +207,27 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
                     pdf_names = patent_tables.example_names_from_pdf(pdf)
                 except Exception as e:                  # noqa: BLE001
                     log.warning("PDF name extraction failed for %s: %s", patent_number, e)
-            out["reconstruction"] = _recon.reconstruct_patent(text, pdf_names=pdf_names)
+            image_smiles = {}
+            if pdf and image_ocr:
+                # third source: read the structure DRAWINGS the PDF embeds. Heavy
+                # and optional (needs DECIMER); never fails the base reconstruction.
+                try:
+                    from . import structure_ocr
+                    image_smiles = structure_ocr.example_smiles_from_pdf(pdf)
+                except Exception as e:                  # noqa: BLE001
+                    log.warning("image OCR failed for %s: %s", patent_number, e)
+            out["reconstruction"] = _recon.reconstruct_patent(
+                text, pdf_names=pdf_names, image_smiles=image_smiles)
+            if chembl:
+                # link each reconstructed structure to measured ChEMBL bioactivity
+                # by InChIKey. Best-effort: never fails the reconstruction.
+                try:
+                    from . import chembl as _chembl
+                    rows = out["reconstruction"].get("results") or []
+                    n = _chembl.enrich_rows(http, rows)
+                    out["reconstruction"]["chembl_matched"] = n
+                except Exception as e:                  # noqa: BLE001
+                    log.warning("ChEMBL enrichment failed for %s: %s", patent_number, e)
         except Exception as e:                          # noqa: BLE001
             log.warning("reconstruction failed for %s: %s", patent_number, e)
             out["reconstruction"] = {"available": False,
@@ -229,7 +253,8 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
 
 
 def analyze_many(http, patent_numbers, progress=None, reconstruct: bool = False,
-                 pdfs: dict | None = None, out_dir=None) -> list[dict]:
+                 pdfs: dict | None = None, out_dir=None,
+                 image_ocr: bool = False, chembl: bool = False) -> list[dict]:
     pdfs = pdfs or {}
     out = []
     for i, pn in enumerate(patent_numbers):
@@ -241,7 +266,7 @@ def analyze_many(http, patent_numbers, progress=None, reconstruct: bool = False,
             crop_dir = str(Path(out_dir) / f"tables_{safe}")
         try:
             r = analyze(http, pn, reconstruct=reconstruct, pdf=pdf,
-                        table_crop_dir=crop_dir)
+                        table_crop_dir=crop_dir, image_ocr=image_ocr, chembl=chembl)
         except Exception as e:                          # noqa: BLE001
             r = {"patent": pn, "error": f"{type(e).__name__}: {e}"[:200],
                  "flagged": False, "e3": [], "signatures": []}
@@ -371,6 +396,15 @@ def main(argv=None) -> int:
                         "+ tesseract only for scanned/raster tables). With a single "
                         "patent it is paired directly; otherwise paired by the "
                         "patent number appearing in the filename.")
+    p.add_argument("--image-ocr", action="store_true",
+                   help="also read structure DRAWINGS embedded in the --pdf as a "
+                        "third reconstruction source via chemical-image recognition "
+                        "(optional; needs `pip install decimer`). No effect on "
+                        "patents whose examples are text-only / full-page scans.")
+    p.add_argument("--chembl", action="store_true",
+                   help="link each reconstructed structure to measured ChEMBL "
+                        "bioactivity (ChEMBL id, potency, targets) by InChIKey "
+                        "(needs network; only the InChIKey is sent).")
     p.add_argument("--pdf-dir", metavar="DIR",
                    help="folder of patent PDFs: each is paired to its patent by the "
                         "number in its filename, and (when no patents are named) all "
@@ -442,7 +476,8 @@ def main(argv=None) -> int:
         print(f"[{i}/{n}] {pn} -> {c} E3{' ('+err+')' if err else ''}", flush=True)
 
     results = analyze_many(http, pats, progress=prog, reconstruct=a.reconstruct,
-                           pdfs=pdfs, out_dir=a.out)
+                           pdfs=pdfs, out_dir=a.out, image_ocr=a.image_ocr,
+                           chembl=a.chembl)
     print()
     _print_console(results)
 
@@ -462,8 +497,11 @@ def main(argv=None) -> int:
             rows = _recon.export_rows(
                 [(r.get("patent", ""), r["reconstruction"]) for r in results
                  if r.get("reconstruction") is not None])
-            cols = ["patent", "example", "obs_mh", "calc_mh", "verified",
-                    "stereo_kept", "recruiter_e3", "mw", "activity_str", "smiles"]
+            cols = ["patent", "example", "source", "obs_mh", "calc_mh", "verified",
+                    "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
+                    "linker_length", "mw", "logp", "hbd", "hba", "tpsa",
+                    "activity_str", "activity_category", "inchikey", "chembl_id",
+                    "chembl_activity", "chembl_targets", "chembl_max_phase", "smiles"]
             with (out / "reconstructions.csv").open("w", newline="", encoding="utf-8") as fh:
                 w = _csv.DictWriter(fh, fieldnames=cols)
                 w.writeheader()

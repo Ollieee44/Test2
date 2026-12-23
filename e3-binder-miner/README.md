@@ -317,17 +317,32 @@ their potency **table as an image**, which the text feed does not capture — th
 extractor reports only what is written in the text, and invents nothing where
 there is none (so an image-only patent shows no activity here).
 
+**Warhead / linker decomposition.** Every structure that carries a recognised
+recruiter warhead is split at the warhead into its **warhead** and the **rest**
+(linker + target-ligand), and the **linker length** (acyclic bonds from the
+warhead to where the target scaffold's ring system begins) is measured. This is a
+2-way split, not a perfect 3-way parse — isolating the target ligand from the
+linker would need a second recognised binding head — but it is enough for
+linker-length analytics and warhead-keyed triage. The warhead SMILES, linker
+SMILES and linker length ride along in every export.
+
 **Outputs** (under `-o DIR`): a table in `summary.md`; `reconstructions.csv`
-(patent, example, obs/calc `[M+H]+`, verified, recruiter, MW, activity, SMILES);
+(patent, example, obs/calc `[M+H]+`, verified, recruiter, warhead, linker length,
+MW, activity, InChIKey, ChEMBL id/targets, SMILES);
 `reconstructions.sdf` — an **SD file** with every field as an SD tag (incl.
-`SMILES` and `Activity`), for direct import into RDKit, KNIME, DataWarrior,
-ChemDraw, Vortex, etc.; `reconstructions.xlsx` — an **Excel** sheet with a 2D
-depiction thumbnail per row plus all data and SMILES; and
-`reconstructions.html` — a self-contained **interactive viewer** (a grid of 2D
-depictions with a live text filter, verified-only toggle and MW sort; no server,
-no external assets — just open it in a browser). The SDF and HTML need RDKit and
-the xlsx needs openpyxl; if an extra is missing that one file is skipped with a
-note and the rest are still written.
+`SMILES`, `Activity`, `warhead_SMILES`, `linker_SMILES`, `InChIKey`, `ChEMBL_*`),
+for direct import into RDKit, KNIME, DataWarrior, ChemDraw, Vortex, etc.;
+`reconstructions.xlsx` — an **Excel** sheet with a 2D depiction thumbnail per row
+plus all data and SMILES; and `reconstructions.html` — a self-contained
+**interactive viewer**: a density-adjustable grid of 2D depictions with live
+filters (text, MW / cLogP / HBD / HBA / TPSA / linker-length ranges, activity
+grade, warhead sub-type, source, verified-only, ChEMBL-linked-only), multi-key
+sort, a **substructure search** box (SMARTS or SMILES, powered by RDKit.js — the
+one feature that reaches the network, and it degrades gracefully offline),
+per-card **copy-SMILES** and warhead/linker split, and **download-the-filtered-
+selection** as CSV. The SDF and HTML need RDKit and the xlsx needs openpyxl; if an
+extra is missing that one file is skipped with a note and the rest are still
+written.
 
 This is an **optional** layer: it needs the extras OPSIN (`pip install py2opsin`,
 which also needs Java) and RDKit. Without them the scan still runs and
@@ -348,6 +363,30 @@ examples** (the PDF rescues ~28 mangled names and surfaces 84 examples absent fr
 the HTML feed). Each structure records which source won it (`source` column / card
 badge). The remainder fail on irreducible OCR damage common to both sources
 (misplaced parentheses, garbled tokens).
+
+**Third source — the structure drawings (`--image-ocr`).** Both sources above are
+OCR of a *name*, the lossiest channel. When a patent prints the 2D **structure
+drawing** for an example, that drawing never went through name-OCR at all. With
+`--image-ocr` (and a `--pdf`), the structure images the PDF embeds are read by
+chemical-image recognition (**DECIMER**), mapped to their EXAMPLE number, and used
+as a third source where the name feeds didn't already mass-verify — the same mass
+gate still decides trust. It is heavy and optional (`pip install decimer`), and
+has **no effect on patents whose examples are text-only or fully scanned** (every
+page one full-page raster, no separate structure images) — which is the case for
+the STAT6 patent, so it adds nothing *there*. It pays off on patents that embed
+per-example drawings or a drawn compound table.
+
+### Link structures to measured bioactivity (`--chembl`)
+
+A structure recovered from a patent is a *claim*; ChEMBL turns it into *evidence*.
+`--chembl` looks up each verified structure in EMBL-EBI's **ChEMBL** by its
+InChIKey and attaches the ChEMBL id, clinical/approval phase, a compact potency
+summary (`IC50`/`Ki`/`Kd`/`EC50`/`DC50` … median + n), and the measured targets.
+Only the InChIKey is sent — nothing about the patent, the example or you — and it
+is cached and de-duplicated, so a batch asks ChEMBL once per distinct structure.
+It is opt-in and best-effort (any lookup miss just leaves the structure as-is).
+The viewer gains a ChEMBL line (linked report card, phase badge, potency, target)
+and a **ChEMBL-linked-only** filter.
 
 ### Biological-activity table from the PDF (`--pdf`)
 
