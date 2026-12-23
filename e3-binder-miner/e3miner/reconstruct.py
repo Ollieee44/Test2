@@ -840,7 +840,9 @@ _HTML_TMPL = """<!DOCTYPE html>
  @media(prefers-color-scheme:dark){body{background:#15161a;color:#e8e8ea}
    .card,.panel{background:#1e1f25;border-color:#2b2d36}
    .smi{background:#111;color:#ddd;border-color:#333}
-   .bar input,.bar select{background:#111;color:#e8e8ea;border-color:#333}}
+   .bar input,.bar select{background:#111;color:#e8e8ea;border-color:#333}
+   .meta{color:#bcbcc6}.props{color:#cfcfd8}.panel h3{color:#b7b7c2}
+   .svg{border-color:#3a3c44}}
  h1{font-size:1.15rem;margin:.2rem 0}
  .bar{position:sticky;top:0;z-index:5;background:inherit;padding:.5rem 0;display:flex;
       gap:.6rem;align-items:center;flex-wrap:wrap}
@@ -850,17 +852,21 @@ _HTML_TMPL = """<!DOCTYPE html>
  .grp input[type=number]{width:4.3rem}
  .panel{border:1px solid #e3e3e6;border-radius:10px;background:#fff;padding:.6rem .8rem;
         margin:.4rem 0;display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-start}
- .panel h3{font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;opacity:.6;margin:0 0 .3rem}
+ .panel h3{font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:#5a5a62;margin:0 0 .3rem}
  .col{display:flex;flex-direction:column;gap:.35rem}
  .chk{display:flex;gap:.3rem;align-items:center;font-size:.82rem;cursor:pointer}
- .chk .n{opacity:.5}
+ .chk .n{opacity:.7}
  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--card-min),1fr));
        gap:.8rem;margin-top:.6rem}
  .card{border:1px solid #e3e3e6;border-radius:10px;padding:.6rem;background:#fff;
        display:flex;flex-direction:column;gap:.4rem}
- .svg svg{width:100%;height:auto}
- .meta{font-size:.82rem;opacity:.8}
- .props{font:12px ui-monospace,monospace;opacity:.85}
+ /* molecules are drawn as a dark skeleton on a transparent canvas, so they are
+    illegible on a dark card; pin a white tile under every depiction in both
+    themes so structures always read dark-on-white. */
+ .svg{background:#fff;border:1px solid #e7e7ea;border-radius:8px;padding:.35rem}
+ .svg svg{width:100%;height:auto;display:block}
+ .meta{font-size:.82rem;color:#45464d}
+ .props{font:12px ui-monospace,monospace;color:#30313a}
  .badges{display:flex;gap:.35rem;flex-wrap:wrap}
  .badge,.grade,.wh,.src{font-size:.7rem;font-weight:600;padding:.1rem .5rem;border-radius:999px}
  .badge.ok{background:#d8f5de;color:#136a2e}.badge.no{background:#f0e6c8;color:#6a4e13}
@@ -875,10 +881,10 @@ _HTML_TMPL = """<!DOCTYPE html>
  .phase{font-size:.64rem;font-weight:700;background:#dfe9ff;color:#24408c;padding:.02rem .35rem;border-radius:999px}
  @media(prefers-color-scheme:dark){.chembl{background:#17202e}.chembl a{color:#6fb0ff}
    .phase{background:#223055;color:#bcd0ff}}
- .decomp{font-size:.78rem;border-top:1px dashed #0002;padding-top:.3rem}
- .decomp summary{cursor:pointer;opacity:.7;user-select:none}
+ .decomp{font-size:.78rem;border-top:1px dashed #0003;padding-top:.3rem}
+ .decomp summary{cursor:pointer;opacity:.82;user-select:none}
  .drow{display:flex;gap:.4rem;align-items:center;margin-top:.3rem}
- .drow .dk{flex:0 0 5.4rem;opacity:.6;font-size:.72rem;text-transform:uppercase;letter-spacing:.03em}
+ .drow .dk{flex:0 0 5.4rem;opacity:.75;font-size:.72rem;text-transform:uppercase;letter-spacing:.03em}
  .drow .dc{flex:1;font:11px ui-monospace,monospace;word-break:break-all;background:#0001;
            border-radius:4px;padding:.15rem .3rem}
  .smirow{display:flex;gap:.35rem;align-items:stretch}
@@ -889,15 +895,27 @@ _HTML_TMPL = """<!DOCTYPE html>
  .copy.ok{background:#d8f5de;color:#136a2e;border-color:#9ad8a9}
  @media(prefers-color-scheme:dark){.copy{background:#2a2c34;color:#ddd;border-color:#3a3c44}
    .drow .dc{background:#0004}}
- .count{opacity:.7;font-size:.85rem;margin-left:auto}
- .muted{opacity:.5;font-size:.82rem}
- #sstat{font-size:.72rem;opacity:.6}
+ .count{opacity:.85;font-size:.85rem;margin-left:auto}
+ .muted{opacity:.7;font-size:.82rem}
+ #sstat{font-size:.72rem;opacity:.75}
  #smarts.bad{border-color:#d66;background:#fbe9e9}
  button.link{background:none;border:none;color:inherit;text-decoration:underline;
-             cursor:pointer;font:inherit;opacity:.7;padding:0}
+             cursor:pointer;font:inherit;opacity:.82;padding:0}
  button.act-btn{cursor:pointer;border:1px solid #ccc;border-radius:6px;background:#f2f3f5;
                 color:#333;font:inherit;font-size:.82rem;padding:.35rem .6rem}
  @media(prefers-color-scheme:dark){button.act-btn{background:#2a2c34;color:#ddd;border-color:#3a3c44}}
+ /* phones: tighter margins, one roomy column, bigger tap targets, no sticky bars
+    eating the short viewport */
+ @media(max-width:560px){
+   body{padding:.6rem}
+   .bar{position:static}
+   .bar input,.bar select,button.act-btn{padding:.5rem .6rem;font-size:16px}
+   #q,#smarts{flex:1 1 100%}
+   .grp input[type=number]{width:3.6rem}
+   .grid{grid-template-columns:1fr;gap:1rem}
+   .copy{padding:.4rem .6rem}
+   .count{margin-left:0}
+ }
 </style></head><body>
 <h1>__TITLE__</h1>
 <div class="bar">
