@@ -323,6 +323,86 @@ def _region_props(mol, atoms):
             "hba": p.hba, "tpsa": p.tpsa, "heavy": len(atoms)}
 
 
+def _aromatic_ring_systems(mol, atoms):
+    """Fused-ring systems within ``atoms`` whose every atom is aromatic."""
+    return [s for s in _ring_systems(mol)
+            if s <= atoms and all(mol.GetAtomWithIdx(a).GetIsAromatic() for a in s)]
+
+
+def _split_linker_poi(mol, rest_atoms, a_rest, warhead_cut):
+    """Within the linker+POI remainder, isolate the POI ligand as the terminal
+    aromatic pharmacophore FARTHEST from the warhead, and the linker as the bridge
+    back to it. Anchoring on the farthest aromatic *cluster* (not the single largest
+    ring system) keeps the POI whole whether its rings are fused into one system or
+    merely linked -- so a sulfoximine-aniline-pyrimidine-azole head stays together
+    instead of collapsing to its one biggest ring. Returns (linker_atoms, poi_atoms).
+    """
+    arom = _aromatic_ring_systems(mol, rest_atoms)
+    if not arom:
+        return set(rest_atoms), set()               # nothing aromatic to call a ligand
+    arom_all = set().union(*arom)
+    aliph_ring = set().union(*[s for s in _ring_systems(mol)
+                               if s <= rest_atoms]) - arom_all
+
+    def _mindist(aset):
+        best = 10 ** 9
+        for x in aset:
+            p = Chem.GetShortestPath(mol, a_rest, x)
+            if p:
+                best = min(best, len(p) - 1)
+        return best
+
+    # POI anchor: the aromatic system whose nearest atom is farthest from the
+    # warhead attachment -- the molecular terminus opposite the warhead.
+    anchor = max(arom, key=_mindist)
+    # grow the pharmacophore: add any aromatic system reachable from the cluster
+    # through a short (<=2 non-ring-atom) bridge that does not cross an aliphatic
+    # spacer ring, so a multi-ring POI head is pulled in whole.
+    cluster = set(anchor)
+    pool = [s for s in arom if s is not anchor]
+    grew = True
+    while grew:
+        grew = False
+        for s in list(pool):
+            ok = False
+            for ca in cluster:
+                for sa in s:
+                    p = Chem.GetShortestPath(mol, ca, sa)
+                    mids = p[1:-1] if p else None
+                    if mids is not None and len(mids) <= 2 \
+                            and not any(x in aliph_ring or x in cluster for x in mids):
+                        ok = True
+                        break
+                if ok:
+                    break
+            if ok:
+                cluster |= set(s)
+                pool.remove(s)
+                grew = True
+    # cluster_plus = the cluster + its immediate non-ring substituents, so the bond
+    # we cut is the one that leaves the pharmacophore toward the linker.
+    cluster_plus = set(cluster)
+    for a in list(cluster):
+        for b in mol.GetAtomWithIdx(a).GetBonds():
+            o = b.GetOtherAtomIdx(a)
+            if o in rest_atoms and not mol.GetAtomWithIdx(o).IsInRing():
+                cluster_plus.add(o)
+    # exit bond: the first bond on the path from the anchor toward the warhead that
+    # leaves cluster_plus. Cut it (and the warhead cut); the POI is the anchor side,
+    # terminal tails included.
+    exit_bond = None
+    path = Chem.GetShortestPath(mol, next(iter(anchor)), a_rest)
+    for i in range(len(path) - 1):
+        if path[i] in cluster_plus and path[i + 1] not in cluster_plus:
+            bd = mol.GetBondBetweenAtoms(path[i], path[i + 1])
+            exit_bond = bd.GetIdx() if bd else None
+            break
+    if exit_bond is None:
+        return set(), set(rest_atoms)                # warhead sits on the POI, no linker
+    poi = _component(mol, cluster, {warhead_cut, exit_bond}) & rest_atoms
+    return (rest_atoms - poi), poi
+
+
 def decompose_regions(smiles: str) -> dict:
     """Partition a degrader's atoms into three regions for highlighting and
     per-region profiling: the **E3 warhead** (confident, from the recruiter SMARTS),
@@ -382,40 +462,9 @@ def decompose_regions(smiles: str) -> dict:
                            "e3": e3, "tier": tier}}
         return out
     warhead_atoms, rest_atoms, a_rest, cut = best
-    # within the remainder, take the POI to be the largest ring system; the linker
-    # is then everything between it and the warhead.
-    systems = [s for s in _ring_systems(m) if s <= rest_atoms]
-    linker_atoms, poi_atoms = set(rest_atoms), set()
-    if systems:
-        def _poi_key(s):
-            arom = sum(1 for a in s if m.GetAtomWithIdx(a).GetIsAromatic())
-            return (len(s), arom)
-        poi_core = max(systems, key=_poi_key)
-        if a_rest in poi_core:
-            linker_atoms, poi_atoms = set(), set(rest_atoms)   # no linker; warhead on POI
-        else:
-            # shortest path from the warhead attachment to the POI core; the bond
-            # entering the core is the linker↔POI junction.
-            junction = None
-            best_path = None
-            for anchor in poi_core:
-                try:
-                    p = Chem.GetShortestPath(m, a_rest, anchor)
-                except Exception:                       # noqa: BLE001
-                    p = ()
-                if p and (best_path is None or len(p) < len(best_path)):
-                    best_path = p
-            if best_path:
-                for i, atom in enumerate(best_path):
-                    if atom in poi_core and i > 0:
-                        bond = m.GetBondBetweenAtoms(best_path[i - 1], atom)
-                        junction = bond.GetIdx() if bond else None
-                        break
-            if junction is not None:
-                poi_atoms = _component(m, poi_core, {cut, junction}) & rest_atoms
-                linker_atoms = rest_atoms - poi_atoms
-            else:
-                poi_atoms, linker_atoms = set(rest_atoms), set()
+    # split the remainder into linker (the bridge back to the warhead) and POI (the
+    # terminal aromatic ligand farthest from the warhead).
+    linker_atoms, poi_atoms = _split_linker_poi(m, rest_atoms, a_rest, cut)
     out = {"warhead": {**_region_props(m, warhead_atoms), "atoms": sorted(warhead_atoms),
                        "e3": e3, "tier": tier}}
     if linker_atoms:

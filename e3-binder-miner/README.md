@@ -321,9 +321,14 @@ there is none (so an image-only patent shows no activity here).
 carries a recognised recruiter warhead is partitioned into three atom-disjoint
 regions — the **E3 warhead** (found from the recruiter SMARTS, then grown to the
 whole capped warhead), the **linker** (the bridge, spacer rings included) and the
-**POI ligand** (the target-binding scaffold at the far end, taken to be the
-largest ring system in the remainder). The warhead cut is reliable; the
-linker↔POI boundary is a heuristic, so those two are indicative rather than exact.
+**POI ligand** (the target-binding scaffold at the far end). The POI is anchored on
+the **aromatic pharmacophore farthest from the warhead** and grown to keep its whole
+multi-ring head together, then the linker is cut at the single bond where that head
+meets the bridge — so a shared target head (e.g. a sulfoximine-aniline-pyrimidine-
+azole STAT6 ligand) is captured the **same way whether the degrader is VHL- or
+CRBN-based**, instead of collapsing to one ring and stranding the rest in the
+linker. The warhead cut is reliable; the linker↔POI boundary is a heuristic, so
+those two are indicative rather than exact.
 Each region gets its own fragment SMILES and **MW / cLogP / HBD / HBA / TPSA**,
 and the **linker length** (acyclic linker atoms) is measured. In the viewer the
 three regions are **colour-highlighted directly on the 2D depiction** (warhead

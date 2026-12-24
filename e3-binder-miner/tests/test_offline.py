@@ -1243,6 +1243,39 @@ def test_decompose_regions_three_way():
     assert chem.decompose_regions("c1ccccc1O") == {}
 
 
+def test_decompose_regions_poi_consistency():
+    """The POI ligand must be captured the SAME way regardless of the E3 warhead:
+    a shared STAT6-style head (sulfoximine-aniline-pyrimidine-azole) belongs to the
+    POI region whether the degrader is CRBN- or VHL-based. The POI is anchored on the
+    aromatic terminus farthest from the warhead, so its multi-ring head stays whole
+    instead of collapsing to one ring (which dumped the pyrimidine into the linker)."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    vhl = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=C(C(=N1)C=1C=NN(C1C)CC1CCC(CC1)CSC(C(C(=O)"
+           "N1C(CC(C1)O)C=1NC(=CN1)C1=CC=C(C=C1)C1=CC=NN1C)NC(=O)C1(CC1)F)(C)C)F")
+    crbn = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
+            "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
+    # SMARTS for the shared STAT6 head fragments that must land in the POI
+    sulfoximine = Chem.MolFromSmarts("S(=O)=N")           # the sulfoximine S
+    pyrimidine = Chem.MolFromSmarts("c1ncccn1")           # the aminopyrimidine core
+    for smi, e3 in ((vhl, "VHL"), (crbn, "CRBN")):
+        reg = chem.decompose_regions(smi)
+        assert set(reg) == {"warhead", "linker", "poi"}, (e3, set(reg))
+        assert reg["warhead"]["e3"] == e3
+        poi = Chem.MolFromSmiles(reg["poi"]["smiles"])
+        assert poi is not None
+        # both halves of the shared head are in the POI, not stranded in the linker
+        assert poi.HasSubstructMatch(sulfoximine), (e3, "sulfoximine not in POI")
+        assert poi.HasSubstructMatch(pyrimidine), (e3, "pyrimidine not in POI")
+        # a substantial multi-ring head, not a single lone ring
+        assert reg["poi"]["mw"] > 300, (e3, reg["poi"]["mw"])
+        # and the linker must NOT have swallowed the pyrimidine
+        lk = Chem.MolFromSmiles(reg["linker"]["smiles"])
+        assert lk is None or not lk.HasSubstructMatch(pyrimidine), (e3, "pyrimidine in linker")
+
+
 def test_reconstruct_image_ocr_source():
     """A SMILES read from a structure drawing is a third source: it is used where
     the name feeds don't verify, carries source 'image-ocr', and is mass-gated.
