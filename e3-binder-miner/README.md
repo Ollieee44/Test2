@@ -317,20 +317,25 @@ their potency **table as an image**, which the text feed does not capture — th
 extractor reports only what is written in the text, and invents nothing where
 there is none (so an image-only patent shows no activity here).
 
-**Warhead / linker decomposition.** Every structure that carries a recognised
-recruiter warhead is split at the warhead into its **warhead** and the **rest**
-(linker + target-ligand), and the **linker length** (acyclic bonds from the
-warhead to where the target scaffold's ring system begins) is measured. This is a
-2-way split, not a perfect 3-way parse — isolating the target ligand from the
-linker would need a second recognised binding head — but it is enough for
-linker-length analytics and warhead-keyed triage. The warhead SMILES, linker
-SMILES and linker length ride along in every export.
+**Three-region map: E3 warhead / linker / POI ligand.** Every structure that
+carries a recognised recruiter warhead is partitioned into three atom-disjoint
+regions — the **E3 warhead** (found from the recruiter SMARTS, then grown to the
+whole capped warhead), the **linker** (the bridge, spacer rings included) and the
+**POI ligand** (the target-binding scaffold at the far end, taken to be the
+largest ring system in the remainder). The warhead cut is reliable; the
+linker↔POI boundary is a heuristic, so those two are indicative rather than exact.
+Each region gets its own fragment SMILES and **MW / cLogP / HBD / HBA / TPSA**,
+and the **linker length** (acyclic linker atoms) is measured. In the viewer the
+three regions are **colour-highlighted directly on the 2D depiction** (warhead
+red, linker amber, POI blue) with a legend and a per-region property table; the
+warhead/linker/POI SMILES and each region's MW ride along in every export.
 
 **Outputs** (under `-o DIR`): a table in `summary.md`; `reconstructions.csv`
 (patent, example, obs/calc `[M+H]+`, verified, recruiter, warhead, linker length,
 MW, activity, InChIKey, ChEMBL id/targets, SMILES);
 `reconstructions.sdf` — an **SD file** with every field as an SD tag (incl.
-`SMILES`, `Activity`, `warhead_SMILES`, `linker_SMILES`, `InChIKey`, `ChEMBL_*`),
+`SMILES`, `Activity`, `warhead_SMILES`, `linker_SMILES`, `POI_SMILES`,
+`warhead_MW`/`linker_MW`/`POI_MW`, `InChIKey`, `ChEMBL_*`),
 for direct import into RDKit, KNIME, DataWarrior, ChemDraw, Vortex, etc.;
 `reconstructions.xlsx` — an **Excel** sheet with a 2D depiction thumbnail per row
 plus all data and SMILES; and `reconstructions.html` — a self-contained
@@ -339,8 +344,8 @@ filters (text, MW / cLogP / HBD / HBA / TPSA / linker-length ranges, activity
 grade, warhead sub-type, source, verified-only, ChEMBL-linked-only), multi-key
 sort, a **substructure search** box (SMARTS or SMILES, powered by RDKit.js — the
 one feature that reaches the network, and it degrades gracefully offline),
-per-card **copy-SMILES** and warhead/linker split, and **download-the-filtered-
-selection** as CSV. The SDF and HTML need RDKit and the xlsx needs openpyxl; if an
+per-card **copy-SMILES**, the **three-region warhead/linker/POI highlight** with a
+per-region property table, and **download-the-filtered-selection** as CSV. The SDF and HTML need RDKit and the xlsx needs openpyxl; if an
 extra is missing that one file is skipped with a note and the rest are still
 written.
 

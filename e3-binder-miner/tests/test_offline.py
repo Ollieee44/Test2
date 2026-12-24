@@ -234,6 +234,15 @@ def test_recruiter_tiers_and_new_generation():
     assert chem.recruiter_e3("O=C1CCCC(=O)N1") == ""
     # a plain 3-hydroxypyrrolidine must not read as VHL
     assert chem.recruiter_e3("OC1CCNC1") == ""
+    # PRECISION: the generalized VHL core constrains C2 to an aromatic or
+    # carboxamide carbon, so an ordinary N-acyl 4-hydroxyproline *residue* (whose
+    # C2 is a peptide/ester carboxyl) must NOT be mislabelled as a VHL warhead --
+    # otherwise any collagen-type Hyp peptide or capped Hyp building block trips it.
+    assert chem.recruiter_e3("CC(N)C(=O)N1CC(O)CC1C(=O)O") == ""   # Ala-Hyp dipeptide
+    assert chem.recruiter_e3("COC(=O)C1CC(O)CN1C(C)=O") == ""      # N-acetyl-Hyp methyl ester
+    assert chem.recruiter_e3("OC(=O)C1CC(O)CN1C(C)=O") == ""       # N-acetyl-4-hydroxyproline
+    # but a C2 primary carboxAMIDE (the genuine VHL anchor) still reads as VHL
+    assert chem.recruiter_e3("CC(=O)N1CC(O)CC1C(N)=O") == "VHL"
 
 
 def test_warhead_name_scanner():
@@ -1011,7 +1020,17 @@ def test_reconstruct_exports(tmp_path):
          "warhead_tier": "canonical", "mw": 180.04, "logp": 1.2, "hbd": 1, "hba": 4,
          "tpsa": 63.6, "activity_str": "DC50=5 nM; Dmax=92 %", "activity_category": "A",
          "warhead_smiles": "[*]NC(=O)C1CC(O)CN1", "linker_smiles": "[*]CCOCC",
-         "linker_length": 5, "inchikey": "BSYNRYMUTXBXSQ-UHFFFAOYSA-N",
+         "poi_smiles": "c1ccccc1", "linker_length": 5,
+         "warhead_mw": 158.0, "linker_mw": 80.0, "poi_mw": 78.0,
+         "regions": {
+             "warhead": {"atoms": [0, 1, 2, 3], "smiles": "[*]NC(=O)C1CC(O)CN1",
+                         "mw": 158.0, "logp": -1.0, "hbd": 2, "hba": 3, "tpsa": 60.0,
+                         "heavy": 11, "e3": "VHL", "tier": "canonical"},
+             "linker": {"atoms": [4, 5], "smiles": "[*]CCOCC", "mw": 80.0, "logp": 0.3,
+                        "hbd": 0, "hba": 1, "tpsa": 9.0, "heavy": 5, "length": 5},
+             "poi": {"atoms": [6, 7, 8, 9, 10, 11], "smiles": "c1ccccc1", "mw": 78.0,
+                     "logp": 1.7, "hbd": 0, "hba": 0, "tpsa": 0.0, "heavy": 6}},
+         "inchikey": "BSYNRYMUTXBXSQ-UHFFFAOYSA-N",
          "chembl_id": "CHEMBL25", "chembl_activity": "IC50 median 12 nM (n=4)",
          "chembl_targets": "Cyclooxygenase-1", "chembl_max_phase": "4.0",
          "chembl_url": "https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL25/"},
@@ -1036,6 +1055,9 @@ def test_reconstruct_exports(tmp_path):
         assert ">  <warhead>" in sdf and ">  <ActivityCategory>" in sdf and ">  <tpsa>" in sdf
         # decomposition + InChIKey + ChEMBL carried into the SD tags
         assert ">  <warhead_SMILES>" in sdf and ">  <linker_SMILES>" in sdf
+        # three-region map carried into the SD tags
+        assert ">  <POI_SMILES>" in sdf and ">  <warhead_MW>" in sdf \
+            and ">  <linker_MW>" in sdf and ">  <POI_MW>" in sdf
         assert ">  <InChIKey>" in sdf and ">  <ChEMBL_ID>" in sdf and "CHEMBL25" in sdf
         assert ">  <ChEMBL_activity>" in sdf and ">  <ChEMBL_targets>" in sdf
         n = rc.write_html(rows, tmp_path / "x.html")
@@ -1049,9 +1071,14 @@ def test_reconstruct_exports(tmp_path):
         # per-card data attributes drive the filters
         assert 'data-wh="VHL (hydroxyproline) · canonical"' in html
         assert 'data-cat="A"' in html and 'data-tpsa="63.6"' in html
-        # #5 decomposition: linker filter/sort + per-card warhead/linker split
+        # #5 decomposition: linker filter/sort + three-region (warhead/linker/POI)
+        # highlight legend and per-region property table
         assert 'data-k="linker"' in html and 'data-linker="5.0"' in html
-        assert "warhead · linker split" in html
+        assert 'class="legend"' in html and "E3 warhead" in html and "POI ligand" in html
+        assert 'class="dot warhead"' in html and 'class="dot linker"' in html \
+            and 'class="dot poi"' in html
+        assert 'class="regions"' in html and 'class="rtab"' in html
+        assert "linker (5 atoms)" in html
         # #9 substructure search + #10 export/copy controls
         assert 'id="smarts"' in html and "RDKit_minimal.js" in html
         assert 'id="dlcsv"' in html and 'id="copyall"' in html and 'class="copy"' in html
@@ -1075,6 +1102,8 @@ def test_reconstruct_exports(tmp_path):
         assert "warhead SMILES" in header and "linker length" in header \
             and "InChIKey" in header and "ChEMBL id" in header \
             and "ChEMBL targets" in header
+        assert "POI SMILES" in header and "warhead MW" in header \
+            and "linker MW" in header and "POI MW" in header
 
 
 def test_reconstruct_end_to_end():
@@ -1168,6 +1197,50 @@ def test_decompose_warhead_linker():
     crbn = "O=C1CCC(N2C(=O)c3cccc(OCCCCCCNC(=O)Cc4ccccc4)c3C2=O)C(=O)N1"
     dc = chem.decompose(crbn)
     assert dc and dc["warhead_e3"] == "CRBN"
+
+
+def test_decompose_regions_three_way():
+    """A degrader partitions into three atom-disjoint regions -- E3 warhead,
+    linker and POI ligand -- each with a fragment SMILES and MW/TPSA/etc, and the
+    atom index sets cover the molecule without overlap. Gated on RDKit."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    protac = ("CC(C)(C)c1ncc(CN2CCN(C(=O)COCCOCCOCCC(=O)NCCCCNC(=O)C3CC(O)CN3"
+              "C(=O)C(NC(=O)c3ccccc3)C(C)(C)C)CC2)s1")
+    reg = chem.decompose_regions(protac)
+    assert set(reg) == {"warhead", "linker", "poi"}
+    assert reg["warhead"]["e3"] == "VHL"
+    # every region carries a fragment SMILES and computed properties
+    for name in ("warhead", "linker", "poi"):
+        info = reg[name]
+        assert info["smiles"] and isinstance(info["mw"], float) and info["mw"] > 0
+        assert "tpsa" in info and "hbd" in info and info["atoms"]
+    # the three atom sets are disjoint and together cover the whole molecule
+    n = Chem.MolFromSmiles(protac).GetNumAtoms()
+    sets = [set(reg[k]["atoms"]) for k in ("warhead", "linker", "poi")]
+    assert sets[0] | sets[1] | sets[2] == set(range(n))
+    assert not (sets[0] & sets[1]) and not (sets[1] & sets[2]) and not (sets[0] & sets[2])
+    assert reg["linker"]["length"] >= 1
+    # the warhead region recovers the VHL hydroxyproline recruiter
+    assert chem.recruiter_e3(reg["warhead"]["smiles"]) == "VHL"
+    # a degrader whose POI carries a FUSED HETEROAROMATIC (pyrazolopyridine) still
+    # yields numeric per-region properties -- the fragment is built as a submol with
+    # real bond orders, so it survives where a lossy aromatic fragment SMILES would
+    # fail to re-kekulize and leave the POI properties blank.
+    dhu = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
+           "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
+    rd = chem.decompose_regions(dhu)
+    assert set(rd) == {"warhead", "linker", "poi"} and rd["warhead"]["e3"] == "CRBN"
+    assert isinstance(rd["poi"]["mw"], float) and rd["poi"]["mw"] > 0
+    assert isinstance(rd["poi"]["tpsa"], float)
+    # a monovalent CRBN binder has a warhead but no linker / POI
+    thal = "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1"
+    rt = chem.decompose_regions(thal)
+    assert set(rt) == {"warhead"} and rt["warhead"]["e3"] == "CRBN"
+    # a non-degrader does not decompose
+    assert chem.decompose_regions("c1ccccc1O") == {}
 
 
 def test_reconstruct_image_ocr_source():

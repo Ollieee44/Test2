@@ -93,14 +93,20 @@ def triage(p: Props) -> list[str]:
 # carboxamide with a C2 heteroaryl and keep only the hydroxyl (1 HBD) — the
 # generalized "N-acyl-4-hydroxypyrrolidine" core catches both. Its ring carbons are
 # [CX4] (not [CH]) so a 4-substituted carbinol (e.g. the 4-hydroxy-4-methyl
-# pyrrolidine of some recent VHL ligands) still matches. Likewise newer cereblon
+# pyrrolidine of some recent VHL ligands) still matches. The C2 substituent is
+# constrained to an AROMATIC carbon (the newer C2-heteroaryl warheads) or a
+# carboxAMIDE carbon (the classic C2-carboxamide) -- never a bare carboxylic
+# acid / ester / ketone. That one constraint is what keeps the pattern from
+# flagging an ordinary 4-hydroxyproline *residue*: a collagen-type Hyp peptide or
+# a capped Hyp building block has an N-acyl 4-hydroxyproline too, but its C2 is a
+# peptide/ester carboxyl, so it no longer matches. Likewise newer cereblon
 # binders attach through the glutarimide *nitrogen* rather than C3.
 # Each entry: (display name, E3 ligase key recruited, SMARTS, tier).
 _HANDLE_DEFS = [
     ("VHL (hydroxyproline-2-carboxamide)", "VHL",
      "[OX2H]C1C[CH](N(C1)C=O)C(=O)N", "canonical"),
     ("VHL (4-hydroxypyrrolidine core)", "VHL",
-     "[OX2H][CX4]1C[CX4]([#6])N([CX3]=[OX1])C1", "generalized"),
+     "[OX2H][CX4]1C[CX4]([$([c]),$([CX3](=[OX1])[NX3])])N([CX3]=[OX1])C1", "generalized"),
     ("cereblon (phthalimide-glutarimide)", "CRBN",
      "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1", "canonical"),
     ("cereblon (isoindolinone-glutarimide)", "CRBN",
@@ -239,6 +245,186 @@ def decompose(smiles: str) -> dict:
     return {"warhead": Chem.MolToSmiles(wh_mol), "rest": Chem.MolToSmiles(rest_mol),
             "warhead_e3": e3, "warhead_tier": tier,
             "linker_length": _linker_length(rest_mol, dummy), "n_rest_atoms": rsize}
+
+
+# ---- three-region map: E3 warhead / linker / POI ligand (for highlighting) ----
+
+def _component(mol, seed, blocked_bonds):
+    """Atom indices reachable from ``seed`` without crossing any bond in
+    ``blocked_bonds`` (a set of bond indices)."""
+    seen = set(seed)
+    stack = list(seed)
+    while stack:
+        a = stack.pop()
+        for b in mol.GetAtomWithIdx(a).GetBonds():
+            if b.GetIdx() in blocked_bonds:
+                continue
+            o = b.GetOtherAtomIdx(a)
+            if o not in seen:
+                seen.add(o)
+                stack.append(o)
+    return seen
+
+
+def _ring_systems(mol):
+    """List of fused-ring atom-index sets (rings sharing an atom are merged)."""
+    systems = []
+    for ring in mol.GetRingInfo().AtomRings():
+        s = set(ring)
+        hit = [x for x in systems if x & s]
+        if hit:
+            hit[0] |= s
+            for extra in hit[1:]:
+                hit[0] |= extra
+                systems.remove(extra)
+        else:
+            systems.append(s)
+    return systems
+
+
+def _fragment_mol(mol, atoms):
+    """A sanitised RDKit mol for a subset of ``mol``'s atoms, built by deleting the
+    rest so real bond orders survive (open valences cap with implicit H). This
+    round-trips fused heteroaromatics that an aromatic fragment SMILES cannot --
+    MolFragmentToSmiles can emit a ring that no longer kekulises once a cut strips
+    an exocyclic substituent. Returns None if even this cannot be sanitised."""
+    keep = set(atoms)
+    # kekulize first (explicit single/double bonds, aromatic flags cleared) so that
+    # stripping an exocyclic substituent off an aromatic ring leaves unambiguous
+    # bond orders -- otherwise a fused heteroaromatic (e.g. a pyrazolopyridine whose
+    # N-H placement depended on the cut atom) fails to re-kekulize.
+    kek = Chem.Mol(mol)
+    try:
+        Chem.Kekulize(kek, clearAromaticFlags=True)
+    except Exception:                                   # noqa: BLE001
+        pass
+    rw = Chem.RWMol(kek)
+    for idx in sorted((a.GetIdx() for a in kek.GetAtoms() if a.GetIdx() not in keep),
+                      reverse=True):
+        rw.RemoveAtom(idx)
+    sub = rw.GetMol()
+    try:
+        sub.UpdatePropertyCache(strict=False)
+        Chem.SanitizeMol(sub)
+    except Exception:                                   # noqa: BLE001
+        return None
+    return sub
+
+
+def _region_props(mol, atoms):
+    """MW / cLogP / HBD / HBA / TPSA / heavy-atom count + fragment SMILES for a
+    subset of atoms (open valences are capped with implicit H)."""
+    if not atoms:
+        return {}
+    sub = _fragment_mol(mol, atoms)
+    frag = Chem.MolToSmiles(sub) if sub is not None else ""
+    p = from_smiles(frag) if frag else Props()
+    return {"smiles": frag, "mw": p.mw, "logp": p.logp, "hbd": p.hbd,
+            "hba": p.hba, "tpsa": p.tpsa, "heavy": len(atoms)}
+
+
+def decompose_regions(smiles: str) -> dict:
+    """Partition a degrader's atoms into three regions for highlighting and
+    per-region profiling: the **E3 warhead** (confident, from the recruiter SMARTS),
+    the **linker** (the bridge, spacer rings included), and the **POI ligand** (the
+    target-binding scaffold at the far end).
+
+    Returns ``{}`` when no recruiter warhead is found. Otherwise a dict with a
+    ``warhead`` region always present and ``linker`` / ``poi`` present when they
+    exist, each carrying 0-indexed ``atoms`` (into ``Chem.MolFromSmiles(smiles)``),
+    a fragment ``smiles`` and MW/cLogP/HBD/HBA/TPSA/heavy. The warhead split is
+    reliable; the linker↔POI boundary is a heuristic (the POI is taken to be the
+    largest ring system in the remainder, the linker everything between it and the
+    warhead), so treat those two as indicative rather than exact.
+    """
+    if not (HAVE_RDKIT and smiles):
+        return {}
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return {}
+    found = _first_handle_match(m)
+    if not found:
+        return {}
+    name, e3, tier, pat, hit = found
+    W = set(hit)
+    n = m.GetNumAtoms()
+    allatoms = set(range(n))
+    # complete any ring the warhead only partially covers, so the warhead is a
+    # whole chemical unit and its boundary to the linker is a real acyclic bond
+    # (not a ring bond, which no bridge search would ever cut).
+    rings = [set(r) for r in m.GetRingInfo().AtomRings()]
+    changed = True
+    while changed:
+        changed = False
+        for rs in rings:
+            if (rs & W) and not (rs <= W):
+                W |= rs
+                changed = True
+    # warhead↔linker cut: the bridge bond (single, acyclic, one end in the warhead
+    # core) whose removal peels off the largest remainder -- the warhead's distal
+    # attachment to the linker.
+    best = None
+    for b in m.GetBonds():
+        if b.IsInRing() or b.GetBondType() != Chem.BondType.SINGLE:
+            continue
+        if not ((b.GetBeginAtomIdx() in W) ^ (b.GetEndAtomIdx() in W)):
+            continue
+        wside = _component(m, W, {b.GetIdx()})
+        rest = allatoms - wside
+        if not rest:
+            continue                                    # not a bridge
+        a_rest = b.GetEndAtomIdx() if b.GetBeginAtomIdx() in wside else b.GetBeginAtomIdx()
+        if best is None or len(rest) > len(best[1]):
+            best = (wside, rest, a_rest, b.GetIdx())
+    if best is None:
+        warhead_atoms = _component(m, W, set())         # whole molecule is the warhead
+        out = {"warhead": {**_region_props(m, warhead_atoms), "atoms": sorted(warhead_atoms),
+                           "e3": e3, "tier": tier}}
+        return out
+    warhead_atoms, rest_atoms, a_rest, cut = best
+    # within the remainder, take the POI to be the largest ring system; the linker
+    # is then everything between it and the warhead.
+    systems = [s for s in _ring_systems(m) if s <= rest_atoms]
+    linker_atoms, poi_atoms = set(rest_atoms), set()
+    if systems:
+        def _poi_key(s):
+            arom = sum(1 for a in s if m.GetAtomWithIdx(a).GetIsAromatic())
+            return (len(s), arom)
+        poi_core = max(systems, key=_poi_key)
+        if a_rest in poi_core:
+            linker_atoms, poi_atoms = set(), set(rest_atoms)   # no linker; warhead on POI
+        else:
+            # shortest path from the warhead attachment to the POI core; the bond
+            # entering the core is the linker↔POI junction.
+            junction = None
+            best_path = None
+            for anchor in poi_core:
+                try:
+                    p = Chem.GetShortestPath(m, a_rest, anchor)
+                except Exception:                       # noqa: BLE001
+                    p = ()
+                if p and (best_path is None or len(p) < len(best_path)):
+                    best_path = p
+            if best_path:
+                for i, atom in enumerate(best_path):
+                    if atom in poi_core and i > 0:
+                        bond = m.GetBondBetweenAtoms(best_path[i - 1], atom)
+                        junction = bond.GetIdx() if bond else None
+                        break
+            if junction is not None:
+                poi_atoms = _component(m, poi_core, {cut, junction}) & rest_atoms
+                linker_atoms = rest_atoms - poi_atoms
+            else:
+                poi_atoms, linker_atoms = set(rest_atoms), set()
+    out = {"warhead": {**_region_props(m, warhead_atoms), "atoms": sorted(warhead_atoms),
+                       "e3": e3, "tier": tier}}
+    if linker_atoms:
+        lk = {**_region_props(m, linker_atoms), "atoms": sorted(linker_atoms)}
+        lk["length"] = sum(1 for a in linker_atoms if not m.GetAtomWithIdx(a).IsInRing())
+        out["linker"] = lk
+    if poi_atoms:
+        out["poi"] = {**_region_props(m, poi_atoms), "atoms": sorted(poi_atoms)}
+    return out
 
 
 def contained_handle(smiles: str) -> str:

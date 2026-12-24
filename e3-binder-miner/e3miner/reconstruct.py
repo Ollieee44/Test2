@@ -367,11 +367,18 @@ def _analyse(smiles: str) -> dict:
                "recruiter_e3": e3 or "", "warhead": handle or "",
                "warhead_tier": tier or "", "triage": chem.triage(p)}
         if handle:
-            d = chem.decompose(smiles)
-            if d:
-                out.update({"warhead_smiles": d.get("warhead", ""),
-                            "linker_smiles": d.get("rest", ""),
-                            "linker_length": d.get("linker_length")})
+            reg = chem.decompose_regions(smiles)
+            if reg:
+                out["regions"] = reg
+                wh, lk, poi = reg.get("warhead", {}), reg.get("linker", {}), reg.get("poi", {})
+                out["warhead_smiles"] = wh.get("smiles", "")
+                out["linker_smiles"] = lk.get("smiles", "")
+                out["poi_smiles"] = poi.get("smiles", "")
+                out["linker_length"] = lk.get("length")
+                out["warhead_mw"] = wh.get("mw")
+                out["linker_mw"] = lk.get("mw")
+                out["poi_mw"] = poi.get("mw")
+                out["poi_tpsa"] = poi.get("tpsa")
         return out
     except Exception as e:                      # noqa: BLE001
         log.debug("chem analyse failed: %s", e)
@@ -540,7 +547,8 @@ def to_markdown(summary: dict, patent: str = "") -> str:
 # the per-structure fields carried into every export
 _EXPORT_FIELDS = ["patent", "example", "smiles", "source", "obs_mh", "calc_mh",
                   "verified", "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
-                  "warhead_smiles", "linker_smiles", "linker_length",
+                  "warhead_smiles", "linker_smiles", "poi_smiles", "linker_length",
+                  "warhead_mw", "linker_mw", "poi_mw",
                   "mw", "logp", "hba", "hbd", "tpsa", "inchikey", "activity_str",
                   "activity_category", "chembl_id", "chembl_activity",
                   "chembl_targets", "chembl_url", "chembl_max_phase"]
@@ -558,7 +566,8 @@ def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
                    "smiles": r["smiles"]}
             for k in ("source", "obs_mh", "calc_mh", "verified", "stereo_kept",
                       "recruiter_e3", "warhead", "warhead_tier", "warhead_smiles",
-                      "linker_smiles", "linker_length", "mw", "logp", "hbd",
+                      "linker_smiles", "poi_smiles", "linker_length", "warhead_mw",
+                      "linker_mw", "poi_mw", "mw", "logp", "hbd",
                       "hba", "tpsa", "inchikey", "activity_str", "activity_category",
                       "chembl_id", "chembl_activity", "chembl_targets", "chembl_url",
                       "chembl_max_phase"):
@@ -566,7 +575,7 @@ def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
             row["verified"] = bool(row.get("verified"))
             row["stereo_kept"] = bool(row.get("stereo_kept"))
             for k in ("source", "recruiter_e3", "warhead", "warhead_tier",
-                      "warhead_smiles", "linker_smiles", "inchikey",
+                      "warhead_smiles", "linker_smiles", "poi_smiles", "inchikey",
                       "activity_str", "activity_category", "chembl_id",
                       "chembl_activity", "chembl_targets", "chembl_url",
                       "chembl_max_phase"):
@@ -590,13 +599,16 @@ def write_sdf(rows: list[dict], path) -> int:
             _sd_names = {"activity_str": "Activity", "activity_category": "ActivityCategory",
                          "recruiter_e3": "recruiter", "warhead": "warhead",
                          "warhead_tier": "warhead_tier", "warhead_smiles": "warhead_SMILES",
-                         "linker_smiles": "linker_SMILES", "linker_length": "linker_length",
+                         "linker_smiles": "linker_SMILES", "poi_smiles": "POI_SMILES",
+                         "linker_length": "linker_length", "warhead_mw": "warhead_MW",
+                         "linker_mw": "linker_MW", "poi_mw": "POI_MW",
                          "inchikey": "InChIKey", "chembl_id": "ChEMBL_ID",
                          "chembl_activity": "ChEMBL_activity", "chembl_targets": "ChEMBL_targets",
                          "chembl_url": "ChEMBL_url", "chembl_max_phase": "ChEMBL_max_phase"}
             for k in ("patent", "example", "source", "obs_mh", "calc_mh", "verified",
                       "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
-                      "warhead_smiles", "linker_smiles", "linker_length", "inchikey",
+                      "warhead_smiles", "linker_smiles", "poi_smiles", "linker_length",
+                      "warhead_mw", "linker_mw", "poi_mw", "inchikey",
                       "mw", "logp", "hbd", "hba", "tpsa", "activity_str",
                       "activity_category", "chembl_id", "chembl_activity",
                       "chembl_targets", "chembl_url", "chembl_max_phase"):
@@ -625,7 +637,8 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
                "warhead tier", "MW", "cLogP", "HBD", "HBA", "TPSA",
                "activity", "activity grade", "warhead SMILES", "linker SMILES",
                "linker length", "InChIKey", "ChEMBL id", "ChEMBL activity",
-               "ChEMBL targets", "ChEMBL max phase", "ChEMBL url"]
+               "ChEMBL targets", "ChEMBL max phase", "ChEMBL url", "POI SMILES",
+               "warhead MW", "linker MW", "POI MW"]
     ws.append(headers)
     draw = with_images
     if draw:
@@ -651,7 +664,9 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
         ws.cell(i, 21, r.get("linker_length")); ws.cell(i, 22, r.get("inchikey", ""))
         ws.cell(i, 23, r.get("chembl_id", "")); ws.cell(i, 24, r.get("chembl_activity", ""))
         ws.cell(i, 25, r.get("chembl_targets", "")); ws.cell(i, 26, r.get("chembl_max_phase", ""))
-        ws.cell(i, 27, r.get("chembl_url", ""))
+        ws.cell(i, 27, r.get("chembl_url", "")); ws.cell(i, 28, r.get("poi_smiles", ""))
+        ws.cell(i, 29, r.get("warhead_mw")); ws.cell(i, 30, r.get("linker_mw"))
+        ws.cell(i, 31, r.get("poi_mw"))
         if draw:
             m = Chem.MolFromSmiles(r["smiles"])
             if m is not None:
@@ -669,6 +684,15 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
     ws.column_dimensions["V"].width = 30   # InChIKey
     wb.save(str(path))
     return len(rows)
+
+
+# region -> (RDKit highlight RGB 0-1, CSS hex for the legend dot, display label).
+# Shared by the depiction highlighting and the legend/table so colours line up.
+_REGION_COLORS = {
+    "warhead": ((0.96, 0.62, 0.62), "#f59e9e", "E3 warhead"),
+    "linker":  ((0.99, 0.81, 0.44), "#fdcd6e", "linker"),
+    "poi":     ((0.60, 0.80, 0.96), "#99ccf5", "POI ligand"),
+}
 
 
 def _warhead_label(r: dict) -> str:
@@ -700,6 +724,35 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         except (TypeError, ValueError):
             return ""
 
+    def _draw(mol, regions):
+        """2D SVG, atoms/bonds tinted by region (warhead / linker / POI) when a
+        decomposition is available, else a plain depiction."""
+        dd = rdMolDraw2D.MolDraw2DSVG(300, 220)
+        region_of, acol = {}, {}
+        for reg, (rgb, _hex, _lab) in _REGION_COLORS.items():
+            info = (regions or {}).get(reg)
+            if info:
+                for a in info.get("atoms", []):
+                    if 0 <= a < mol.GetNumAtoms():
+                        region_of[a] = reg
+                        acol[a] = rgb
+        if acol:
+            bcol, hbonds = {}, []
+            for b in mol.GetBonds():
+                ri = region_of.get(b.GetBeginAtomIdx())
+                if ri and ri == region_of.get(b.GetEndAtomIdx()):
+                    bcol[b.GetIdx()] = _REGION_COLORS[ri][0]
+                    hbonds.append(b.GetIdx())
+            try:
+                dd.DrawMolecule(mol, highlightAtoms=list(acol), highlightBonds=hbonds,
+                                highlightAtomColors=acol, highlightBondColors=bcol)
+            except Exception:                           # noqa: BLE001
+                dd.DrawMolecule(mol)
+        else:
+            dd.DrawMolecule(mol)
+        dd.FinishDrawing()
+        return dd.GetDrawingText().replace("<?xml version='1.0' encoding='iso-8859-1'?>", "")
+
     cards = []
     warheads: dict[str, int] = {}
     cats: dict[str, int] = {}
@@ -710,9 +763,8 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
             continue
         if (r.get("chembl_id") or "").strip():
             n_chembl += 1
-        d = rdMolDraw2D.MolDraw2DSVG(300, 220)
-        d.DrawMolecule(m); d.FinishDrawing()
-        svg = d.GetDrawingText().replace("<?xml version='1.0' encoding='iso-8859-1'?>", "")
+        regions = r.get("regions") or {}
+        svg = _draw(m, regions)
         v = "✅ mass-verified" if r.get("verified") else (
             "unverified" if r.get("obs_mh") is None else "✗ mass mismatch")
         whlabel = _warhead_label(r)
@@ -742,22 +794,38 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         whbadge = (f'<span class="wh">{_html.escape(whlabel)}</span>' if whlabel else "")
         source = (r.get("source") or "").strip()
         srcbadge = (f'<span class="src">{_html.escape(source)}</span>' if source else "")
-        # warhead/linker decomposition, shown as a collapsible detail with copy
-        wh_smi = r.get("warhead_smiles") or ""
-        lk_smi = r.get("linker_smiles") or ""
-        decomp = ""
-        if wh_smi or lk_smi:
-            rows_ = []
-            if wh_smi:
-                rows_.append('<div class="drow"><span class="dk">warhead</span>'
-                             f'<code class="dc">{_html.escape(wh_smi)}</code>'
-                             f'<button class="copy mini" data-smi="{_html.escape(wh_smi)}">copy</button></div>')
-            if lk_smi:
-                rows_.append('<div class="drow"><span class="dk">linker+target</span>'
-                             f'<code class="dc">{_html.escape(lk_smi)}</code>'
-                             f'<button class="copy mini" data-smi="{_html.escape(lk_smi)}">copy</button></div>')
-            decomp = ('<details class="decomp"><summary>warhead · linker split</summary>'
-                      + "".join(rows_) + "</details>")
+        # three-region map (warhead / linker / POI): a colour legend tied to the
+        # highlighted depiction, plus a per-region property table with copy buttons.
+        present = [reg for reg in ("warhead", "linker", "poi") if regions.get(reg)]
+        legend = regtable = ""
+        if present:
+            legend = ('<div class="legend">' + "".join(
+                f'<span class="lg"><i class="dot {reg}"></i>{_REGION_COLORS[reg][2]}</span>'
+                for reg in present) + '</div>')
+
+            def _cell(info, key, dp=0):
+                val = info.get(key)
+                return f"{val:.{dp}f}" if isinstance(val, (int, float)) else "–"
+            trs = []
+            for reg in present:
+                info = regions[reg]
+                lab = _REGION_COLORS[reg][2]
+                if reg == "linker" and info.get("length") is not None:
+                    lab += f" ({info['length']} atoms)"
+                rsmi = _html.escape(info.get("smiles", "") or "")
+                cbtn = (f'<button class="copy mini" data-smi="{rsmi}" title="copy {reg} SMILES">copy</button>'
+                        if rsmi else "")
+                trs.append(
+                    f'<tr class="r_{reg}"><td class="rl"><i class="dot {reg}"></i>{_html.escape(lab)}</td>'
+                    f'<td>{_cell(info, "mw")}</td><td>{_cell(info, "tpsa")}</td>'
+                    f'<td>{_cell(info, "hbd")}</td><td>{_cell(info, "hba")}</td>'
+                    f'<td>{_cell(info, "logp", 1)}</td><td>{cbtn}</td></tr>')
+            regtable = (
+                '<details class="regions"><summary>regions: warhead · linker · POI '
+                '<span class="hint">(warhead exact; linker/POI heuristic)</span></summary>'
+                '<table class="rtab"><thead><tr><th></th><th>MW</th><th>TPSA</th>'
+                '<th>HBD</th><th>HBA</th><th>cLogP</th><th></th></tr></thead><tbody>'
+                + "".join(trs) + '</tbody></table></details>')
         # ChEMBL bioactivity linkage (present only when --chembl was run)
         ch_id = r.get("chembl_id") or ""
         ch_act = r.get("chembl_activity") or ""
@@ -795,13 +863,14 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
             f'data-src="{_html.escape(source)}" '
             f'data-ver="{1 if r.get("verified") else 0}">'
             f'<div class="svg">{svg}</div>'
-            f'<div class="meta">{meta}</div>'
+            + legend
+            + f'<div class="meta">{meta}</div>'
             f'<div class="badges"><span class="badge {"ok" if r.get("verified") else "no"}">{v}</span>'
             f'{whbadge}{actbadge}{srcbadge}</div>'
             + (f'<div class="props">{props}</div>' if props else "")
             + (f'<div class="act">{act}</div>' if act else "")
             + chembl_block
-            + decomp
+            + regtable
             + f'<div class="smirow"><input class="smi" readonly value="{esmi}">'
             f'<button class="copy" data-smi="{esmi}">copy</button></div>'
             f'</div>')
@@ -881,6 +950,22 @@ _HTML_TMPL = """<!DOCTYPE html>
  .drow .dk{flex:0 0 5.4rem;opacity:.75;font-size:.72rem;text-transform:uppercase;letter-spacing:.03em}
  .drow .dc{flex:1;font:11px ui-monospace,monospace;word-break:break-all;background:#0001;
            border-radius:4px;padding:.15rem .3rem}
+ /* region map: legend chips + per-region property table */
+ .legend{display:flex;gap:.55rem;flex-wrap:wrap;font-size:.7rem;opacity:.9;margin:.1rem 0 .25rem}
+ .lg{display:inline-flex;gap:.25rem;align-items:center;white-space:nowrap}
+ .dot{width:.72rem;height:.72rem;border-radius:3px;display:inline-block;flex:0 0 auto;
+      border:1px solid #0002}
+ .dot.warhead{background:#f59e9e}
+ .dot.linker{background:#fdcd6e}
+ .dot.poi{background:#99ccf5}
+ .regions{font-size:.78rem;border-top:1px dashed #0003;padding-top:.3rem}
+ .regions summary{cursor:pointer;opacity:.82;user-select:none}
+ .regions .hint{opacity:.6;font-size:.68rem;font-weight:400}
+ .rtab{width:100%;border-collapse:collapse;margin-top:.3rem;font:11px ui-monospace,monospace}
+ .rtab th{text-align:right;opacity:.55;padding:.1rem .3rem;font-size:10px;font-weight:600}
+ .rtab td{text-align:right;padding:.16rem .3rem;border-top:1px solid #0001}
+ .rtab td.rl{text-align:left;white-space:nowrap}
+ .rtab td.rl .dot{vertical-align:-1px;margin-right:.3rem}
  .smirow{display:flex;gap:.35rem;align-items:stretch}
  .smi{font:12px ui-monospace,monospace;border:1px solid #ddd;border-radius:6px;padding:.3rem;flex:1;min-width:0}
  .copy{cursor:pointer;border:1px solid #ccc;border-radius:6px;background:#f2f3f5;color:#333;
@@ -921,6 +1006,7 @@ _HTML_TMPL = """<!DOCTYPE html>
    .meta{color:#c2c2cc}.props{color:#d2d2db}.panel h3{color:#c3c3ce}
    .grade{background:#2a2b33;color:#d8d8de}.src{background:#2a2b33;color:#c7c7cf}
    .svg{border-color:#3a3c44}
+   .regions{border-top-color:#ffffff24}.rtab td{border-top-color:#ffffff1a}.dot{border-color:#fff3}
  }
 </style></head><body>
 <h1>__TITLE__</h1>
