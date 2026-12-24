@@ -837,12 +837,6 @@ _HTML_TMPL = """<!DOCTYPE html>
  :root{color-scheme:light dark;--card-min:320px}
  *{box-sizing:border-box}
  body{font:14px/1.45 system-ui,sans-serif;margin:0;padding:1rem;background:#fafafa;color:#111}
- @media(prefers-color-scheme:dark){body{background:#15161a;color:#e8e8ea}
-   .card,.panel{background:#1e1f25;border-color:#2b2d36}
-   .smi{background:#111;color:#ddd;border-color:#333}
-   .bar input,.bar select{background:#111;color:#e8e8ea;border-color:#333}
-   .meta{color:#bcbcc6}.props{color:#cfcfd8}.panel h3{color:#b7b7c2}
-   .svg{border-color:#3a3c44}}
  h1{font-size:1.15rem;margin:.2rem 0}
  .bar{position:sticky;top:0;z-index:5;background:inherit;padding:.5rem 0;display:flex;
       gap:.6rem;align-items:center;flex-wrap:wrap}
@@ -915,6 +909,18 @@ _HTML_TMPL = """<!DOCTYPE html>
    .grid{grid-template-columns:1fr;gap:1rem}
    .copy{padding:.4rem .6rem}
    .count{margin-left:0}
+ }
+ /* dark mode LAST, so these overrides beat the base light rules above (equal
+    specificity -> later source wins). The structure .svg tiles stay white on
+    purpose so molecules read dark-on-white in either theme. */
+ @media(prefers-color-scheme:dark){
+   body{background:#15161a;color:#e8e8ea}
+   .card,.panel{background:#1e1f25;border-color:#2b2d36}
+   .smi{background:#111;color:#ddd;border-color:#333}
+   .bar input,.bar select{background:#15161a;color:#e8e8ea;border-color:#3a3c44}
+   .meta{color:#c2c2cc}.props{color:#d2d2db}.panel h3{color:#c3c3ce}
+   .grade{background:#2a2b33;color:#d8d8de}.src{background:#2a2b33;color:#c7c7cf}
+   .svg{border-color:#3a3c44}
  }
 </style></head><body>
 <h1>__TITLE__</h1>
