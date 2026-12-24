@@ -266,6 +266,26 @@ def _component(mol, seed, blocked_bonds):
     return seen
 
 
+def _components_of(mol, atoms):
+    """Connected components of the induced subgraph on ``atoms`` (as a set of sets)."""
+    remaining = set(atoms)
+    comps = []
+    while remaining:
+        seed = next(iter(remaining))
+        stack, comp = [seed], set()
+        while stack:
+            a = stack.pop()
+            if a in comp or a not in remaining:
+                continue
+            comp.add(a)
+            for nb in mol.GetAtomWithIdx(a).GetNeighbors():
+                if nb.GetIdx() in remaining and nb.GetIdx() not in comp:
+                    stack.append(nb.GetIdx())
+        remaining -= comp
+        comps.append(comp)
+    return comps
+
+
 def _ring_systems(mol):
     """List of fused-ring atom-index sets (rings sharing an atom are merged)."""
     systems = []
@@ -329,6 +349,13 @@ def _aromatic_ring_systems(mol, atoms):
             if s <= atoms and all(mol.GetAtomWithIdx(a).GetIsAromatic() for a in s)]
 
 
+def _shortest_path(mol, a, b):
+    """Atoms on the shortest path a..b. RDKit raises if a == b, so handle it."""
+    if a == b:
+        return (a,)
+    return Chem.GetShortestPath(mol, a, b)
+
+
 def _split_linker_poi(mol, rest_atoms, a_rest, warhead_cut):
     """Within the linker+POI remainder, isolate the POI ligand as the terminal
     aromatic pharmacophore FARTHEST from the warhead, and the linker as the bridge
@@ -347,7 +374,7 @@ def _split_linker_poi(mol, rest_atoms, a_rest, warhead_cut):
     def _mindist(aset):
         best = 10 ** 9
         for x in aset:
-            p = Chem.GetShortestPath(mol, a_rest, x)
+            p = _shortest_path(mol, a_rest, x)
             if p:
                 best = min(best, len(p) - 1)
         return best
@@ -367,7 +394,7 @@ def _split_linker_poi(mol, rest_atoms, a_rest, warhead_cut):
             ok = False
             for ca in cluster:
                 for sa in s:
-                    p = Chem.GetShortestPath(mol, ca, sa)
+                    p = _shortest_path(mol, ca, sa)
                     mids = p[1:-1] if p else None
                     if mids is not None and len(mids) <= 2 \
                             and not any(x in aliph_ring or x in cluster for x in mids):
@@ -391,7 +418,7 @@ def _split_linker_poi(mol, rest_atoms, a_rest, warhead_cut):
     # leaves cluster_plus. Cut it (and the warhead cut); the POI is the anchor side,
     # terminal tails included.
     exit_bond = None
-    path = Chem.GetShortestPath(mol, next(iter(anchor)), a_rest)
+    path = _shortest_path(mol, next(iter(anchor)), a_rest)
     for i in range(len(path) - 1):
         if path[i] in cluster_plus and path[i + 1] not in cluster_plus:
             bd = mol.GetBondBetweenAtoms(path[i], path[i + 1])
@@ -401,6 +428,63 @@ def _split_linker_poi(mol, rest_atoms, a_rest, warhead_cut):
         return set(), set(rest_atoms)                # warhead sits on the POI, no linker
     poi = _component(mol, cluster, {warhead_cut, exit_bond}) & rest_atoms
     return (rest_atoms - poi), poi
+
+
+def _grow_warhead_cap(mol, warhead, a_rest, poi_atoms):
+    """Extend the warhead across its conserved acyl CAP (the VHL tert-leucine amide:
+    N-acyl, alpha carbon, gem-dialkyl / tert carbon, amino-acyl) so the linker starts
+    at the real spacer rather than inside the ligand. Walking out from the first
+    linker atom, absorb cap-like atoms -- carbonyls, amide N's, quaternary/gem-dialkyl
+    carbons, terminal methyls and small terminal rings -- and stop at a thioether or
+    ether oxygen, a ring that leads on to the POI, or a plain methylene chain, each of
+    which marks the start of the linker. A plain CH2 and the VHL-ligand acetyl look
+    alike until you see whether the branch continues to the POI, so the stop rules key
+    on exactly that: terminal cap vs continuing spacer."""
+    grown = set(warhead)
+    poi = set(poi_atoms)
+    stack = [a_rest]
+    guard = 0
+    while stack and guard < 200:
+        guard += 1
+        a = stack.pop()
+        if a in grown or a in poi:
+            continue
+        atom = mol.GetAtomWithIdx(a)
+        z = atom.GetAtomicNum()
+
+        def _heavy(x):
+            return [nb for nb in mol.GetAtomWithIdx(x).GetNeighbors() if nb.GetAtomicNum() > 1]
+
+        if z in (8, 16, 15):
+            if len(_heavy(a)) > 1:                 # bridging ether / thioether -> linker
+                continue
+            grown.add(a)                           # terminal =O / OH etc. -> part of cap
+            continue
+        if atom.IsInRing():
+            sysset = next((s for s in _ring_systems(mol) if a in s), {a})
+            ext = [nb.GetIdx() for r in sysset
+                   for nb in mol.GetAtomWithIdx(r).GetNeighbors() if nb.GetIdx() not in sysset]
+            # a spacer ring leads onward (an external neighbour that is not yet in the
+            # warhead and is itself non-terminal); a small terminal ring just caps.
+            onward = [x for x in ext if x not in grown and len(_heavy(x)) > 1]
+            if len(sysset) > 6 or (sysset & poi) or onward:
+                continue
+            grown |= sysset
+            grown.update(x for x in ext if len(_heavy(x)) == 1)   # terminal F / =O etc.
+            continue
+        nbrs = _heavy(a)
+        has_dbl_o = any(b.GetBondTypeAsDouble() == 2 and
+                        mol.GetAtomWithIdx(b.GetOtherAtomIdx(a)).GetAtomicNum() == 8
+                        for b in atom.GetBonds())
+        n_methyl = sum(1 for nb in nbrs if nb.GetAtomicNum() == 6 and len(_heavy(nb.GetIdx())) == 1)
+        # cap-like: amide N, carbonyl C, a terminal atom, or a branched/gem-dialkyl C.
+        # a plain chain carbon (two heavy neighbours, not branched) is spacer -> stop.
+        is_cap = z == 7 or has_dbl_o or len(nbrs) == 1 or (z == 6 and (len(nbrs) >= 3 or n_methyl >= 2))
+        if not is_cap:
+            continue
+        grown.add(a)
+        stack.extend(nb.GetIdx() for nb in atom.GetNeighbors())
+    return grown
 
 
 def decompose_regions(smiles: str) -> dict:
@@ -465,6 +549,30 @@ def decompose_regions(smiles: str) -> dict:
     # split the remainder into linker (the bridge back to the warhead) and POI (the
     # terminal aromatic ligand farthest from the warhead).
     linker_atoms, poi_atoms = _split_linker_poi(m, rest_atoms, a_rest, cut)
+    # VHL ligands carry a conserved N-acyl tert-leucine cap between the hydroxyproline
+    # ring and the linker attachment; extend the warhead across it so the linker begins
+    # at the spacer, not mid-ligand. CRBN imides are self-contained, so anything past
+    # them is linker and no cap growth is applied.
+    if e3 == "VHL":
+        warhead_atoms = _grow_warhead_cap(m, warhead_atoms, a_rest, poi_atoms)
+        linker_atoms = allatoms - warhead_atoms - poi_atoms
+    # the linker must be the single connected spacer between warhead and POI; a stray
+    # island (e.g. a nitrile/cyclopropane cap left behind by the cap growth) is merged
+    # back into the region it actually hangs off -- the warhead unless it only touches
+    # the POI -- so no region is a disconnected mixture.
+    if linker_atoms:
+        for comp in _components_of(m, linker_atoms):
+            touches_w = any(nb.GetIdx() in warhead_atoms
+                            for a in comp for nb in m.GetAtomWithIdx(a).GetNeighbors())
+            touches_p = any(nb.GetIdx() in poi_atoms
+                            for a in comp for nb in m.GetAtomWithIdx(a).GetNeighbors())
+            if touches_w and touches_p:
+                continue                                # the real spacer
+            if touches_w:
+                warhead_atoms |= comp
+            elif touches_p:
+                poi_atoms |= comp
+        linker_atoms = allatoms - warhead_atoms - poi_atoms
     out = {"warhead": {**_region_props(m, warhead_atoms), "atoms": sorted(warhead_atoms),
                        "e3": e3, "tier": tier}}
     if linker_atoms:

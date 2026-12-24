@@ -1276,6 +1276,39 @@ def test_decompose_regions_poi_consistency():
         assert lk is None or not lk.HasSubstructMatch(pyrimidine), (e3, "pyrimidine in linker")
 
 
+def test_decompose_regions_vhl_cap():
+    """The VHL warhead must span its conserved N-acyl tert-leucine cap, so the linker
+    starts at the real spacer (the thioether/cyclohexyl) rather than mid-ligand. The
+    CRBN imide is self-contained, so its warhead is NOT grown. No region fragment is
+    disconnected."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    vhl = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=C(C(=N1)C=1C=NN(C1C)CC1CCC(CC1)CSC(C(C(=O)"
+           "N1C(CC(C1)O)C=1NC(=CN1)C1=CC=C(C=C1)C1=CC=NN1C)NC(=O)C1(CC1)F)(C)C)F")
+    reg = chem.decompose_regions(vhl)
+    w, lk = reg["warhead"], reg["linker"]
+    wmol = Chem.MolFromSmiles(w["smiles"])
+    # the warhead spans the hydroxyproline AND its N-acyl cap (here capped by the
+    # fluorocyclopropanecarboxamide), which previously sat in the linker
+    assert chem.recruiter_e3(w["smiles"]) == "VHL"
+    acyl_cap = Chem.MolFromSmarts("NC(=O)C1(F)CC1")       # the tert-leucine amino-acyl cap
+    assert wmol.HasSubstructMatch(acyl_cap), "acyl cap not pulled into warhead"
+    # and the linker is now just the spacer: a thioether + cyclohexyl, no amide cap,
+    # and short -- the whole conserved ligand cap has left the linker
+    assert "N" not in lk["smiles"], ("amide still in linker", lk["smiles"])
+    assert lk["mw"] < 160, ("linker too big -- cap not moved", lk["mw"])
+    # no region is a disconnected mixture (the cap-growth bug stranded =O / rings)
+    for k in ("warhead", "linker", "poi"):
+        assert "." not in reg[k]["smiles"], (k, "disconnected", reg[k]["smiles"])
+    # CRBN warhead stays the bare imide -- no cap growth past a self-contained imide
+    crbn = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
+            "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
+    rc = chem.decompose_regions(crbn)
+    assert rc["warhead"]["mw"] < 260 and "." not in rc["linker"]["smiles"]
+
+
 def test_reconstruct_image_ocr_source():
     """A SMILES read from a structure drawing is a third source: it is used where
     the name feeds don't verify, carries source 'image-ocr', and is mass-gated.
