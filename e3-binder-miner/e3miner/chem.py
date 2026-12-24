@@ -460,15 +460,31 @@ def _grow_warhead_cap(mol, warhead, a_rest, poi_atoms):
             continue
         if atom.IsInRing():
             sysset = next((s for s in _ring_systems(mol) if a in s), {a})
-            ext = [nb.GetIdx() for r in sysset
-                   for nb in mol.GetAtomWithIdx(r).GetNeighbors() if nb.GetIdx() not in sysset]
-            # a spacer ring leads onward (an external neighbour that is not yet in the
-            # warhead and is itself non-terminal); a small terminal ring just caps.
-            onward = [x for x in ext if x not in grown and len(_heavy(x)) > 1]
-            if len(sysset) > 6 or (sysset & poi) or onward:
+            if sysset & poi:
+                continue
+            ext = {nb.GetIdx() for r in sysset
+                   for nb in mol.GetAtomWithIdx(r).GetNeighbors() if nb.GetIdx() not in sysset}
+            ring_bonds = {b.GetIdx() for r in sysset for b in mol.GetAtomWithIdx(r).GetBonds()
+                          if b.GetOtherAtomIdx(r) in ext}
+            # an external branch is "onward" only if it really reaches the POI; a
+            # terminal decoration (a nitrile, methyl, halogen) does not, however many
+            # heavy atoms it has -- so the old len(heavy)>1 test wrongly read a nitrile
+            # as a continuing spacer.
+            onward = [x for x in ext if x not in grown and (_component(mol, {x}, ring_bonds) & poi)]
+            allarom = all(mol.GetAtomWithIdx(r).GetIsAromatic() for r in sysset)
+            # a small terminal cap ring (cyclopropyl, the acyl cap's ring) just caps;
+            # a small all-aromatic ring with a SINGLE onward branch is the VHL ligand's
+            # P1 benzyl -- keep it (and its decorations) in the warhead and let the
+            # linker start at that one onward attachment (an aryl ether, say). An
+            # aliphatic ring that leads onward is a genuine spacer -> stays linker.
+            cap_ring = len(sysset) <= 6 and not onward
+            p1_ring = allarom and len(sysset) <= 10 and len(onward) == 1
+            if not (cap_ring or p1_ring):
                 continue
             grown |= sysset
-            grown.update(x for x in ext if len(_heavy(x)) == 1)   # terminal F / =O etc.
+            for x in ext:                                    # terminal decorations only
+                if x not in grown and x not in onward:
+                    grown |= (_component(mol, {x}, ring_bonds) - poi)
             continue
         nbrs = _heavy(a)
         has_dbl_o = any(b.GetBondTypeAsDouble() == 2 and
