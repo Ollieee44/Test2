@@ -1295,10 +1295,11 @@ def test_decompose_regions_vhl_cap():
     assert chem.recruiter_e3(w["smiles"]) == "VHL"
     acyl_cap = Chem.MolFromSmarts("NC(=O)C1(F)CC1")       # the tert-leucine amino-acyl cap
     assert wmol.HasSubstructMatch(acyl_cap), "acyl cap not pulled into warhead"
-    # and the linker is now just the spacer: a thioether + cyclohexyl, no amide cap,
-    # and short -- the whole conserved ligand cap has left the linker
+    # the thioether S is the ligand's attachment atom -> it belongs to the warhead,
+    # NOT the linker; the linker is the bare carbocyclic spacer (cyclohexyl)
+    assert "S" in w["smiles"] and "S" not in lk["smiles"], ("sulfur mis-assigned", lk["smiles"])
     assert "N" not in lk["smiles"], ("amide still in linker", lk["smiles"])
-    assert lk["mw"] < 160, ("linker too big -- cap not moved", lk["mw"])
+    assert lk["mw"] < 130, ("linker too big -- cap not moved", lk["mw"])
     # no region is a disconnected mixture (the cap-growth bug stranded =O / rings)
     for k in ("warhead", "linker", "poi"):
         assert "." not in reg[k]["smiles"], (k, "disconnected", reg[k]["smiles"])

@@ -456,9 +456,10 @@ def _grow_warhead_cap(mol, warhead, a_rest, poi_atoms):
             return [nb for nb in mol.GetAtomWithIdx(x).GetNeighbors() if nb.GetAtomicNum() > 1]
 
         if z in (8, 16, 15):
-            if len(_heavy(a)) > 1:                 # bridging ether / thioether -> linker
-                continue
-            grown.add(a)                           # terminal =O / OH etc. -> part of cap
+            # a junction thioether / ether that attaches the spacer to the ligand: the
+            # heteroatom is the ligand's attachment atom, so take it into the warhead
+            # but go no further -- the spacer carbon on its far side stays linker.
+            grown.add(a)
             continue
         if atom.IsInRing():
             sysset = next((s for s in _ring_systems(mol) if a in s), {a})
