@@ -406,24 +406,21 @@ def _split_linker_poi(mol, rest_atoms, a_rest, warhead_cut):
                 cluster |= set(s)
                 pool.remove(s)
                 grew = True
-    # cluster_plus = the cluster + its immediate non-ring substituents, so the bond
-    # we cut is the one that leaves the pharmacophore toward the linker.
-    cluster_plus = set(cluster)
-    for a in list(cluster):
-        for b in mol.GetAtomWithIdx(a).GetBonds():
-            o = b.GetOtherAtomIdx(a)
-            if o in rest_atoms and not mol.GetAtomWithIdx(o).IsInRing():
-                cluster_plus.add(o)
-    # exit bond: the first bond on the path from the anchor toward the warhead that
-    # leaves cluster_plus. Cut it (and the warhead cut); the POI is the anchor side,
-    # terminal tails included.
+    # exit bond: the LAST bond on the path from the anchor toward the warhead that
+    # leaves the aromatic cluster -- i.e. where the path quits the pharmacophore for
+    # good. (The cluster can be non-contiguous, e.g. two aromatic rings bridged by an
+    # aniline N-H, so the path dips out and back in; only the final exit is the real
+    # linker attachment.) Cutting it sends the whole acyclic connector -- the
+    # methylene(s) joining the ring to the spacer -- to the linker, while terminal
+    # decorations on the ring (sulfoximine, F, methyl) and the inter-ring bridges
+    # stay in the POI because the flood from the cluster still reaches them.
     exit_bond = None
     path = _shortest_path(mol, next(iter(anchor)), a_rest)
     for i in range(len(path) - 1):
-        if path[i] in cluster_plus and path[i + 1] not in cluster_plus:
+        if path[i] in cluster and path[i + 1] not in cluster:
             bd = mol.GetBondBetweenAtoms(path[i], path[i + 1])
-            exit_bond = bd.GetIdx() if bd else None
-            break
+            if bd is not None:
+                exit_bond = bd.GetIdx()              # keep the last such transition
     if exit_bond is None:
         return set(), set(rest_atoms)                # warhead sits on the POI, no linker
     poi = _component(mol, cluster, {warhead_cut, exit_bond}) & rest_atoms
