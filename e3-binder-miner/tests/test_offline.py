@@ -1601,13 +1601,19 @@ def test_viewer_grade_badge_symbol_buckets():
     rows = [{"patent": "p", "example": "x", "smiles": "C", "obs_mh": None,
              "verified": False, "source": "", "activity_category": "+++",
              "activity_str": "+++"}]
+    legend = {"+++": {"desc": "DC50 < 100 nM", "dc50_nM": "<100"},
+              "+": {"desc": "DC50 > 1 uM"}}
     with tempfile.TemporaryDirectory() as d:
         out = pathlib.Path(d) / "v.html"
-        rc.write_html(rows, out)
+        rc.write_html(rows, out, legend=legend)
         h = out.read_text()
     assert 'class="grade gp3">+++<' in h          # coloured pill in the card
     assert '<option value="+++">+++ (1)</option>' in h   # filter lists the bucket
     assert ".grade.gp3{" in h                     # colour rule emitted
+    # the grading key explains the bins present (only +++ is on a card, so only it)
+    assert 'class="gradekey"' in h and "DC50 &lt; 100 nM" in h
+    assert "DC50 &gt; 1 uM" not in h              # '+' bin absent from cards -> not keyed
+    assert "__LEGEND_KEY__" not in h              # placeholder always resolved
 
 
 def test_patent_tables_plus_buckets_pdf(tmp_path):

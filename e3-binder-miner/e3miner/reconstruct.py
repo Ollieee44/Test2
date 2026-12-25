@@ -735,7 +735,7 @@ def _grade_badge(cat: str) -> str:
 
 
 def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
-               three_region: bool = False) -> int:
+               three_region: bool = False, legend: dict | None = None) -> int:
     """Write a self-contained interactive viewer: a responsive, density-adjustable
     grid of 2D depictions (inline SVG from RDKit) with per-structure data and rich
     live filters (text, MW / cLogP / HBD / HBA / TPSA / linker-length ranges,
@@ -834,9 +834,9 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
         # three-region map (warhead / linker / POI): a colour legend tied to the
         # highlighted depiction, plus a per-region property table with copy buttons.
         present = [reg for reg in shown if regions.get(reg)]
-        legend = regtable = ""
+        reglegend = regtable = ""
         if present:
-            legend = ('<div class="legend">' + "".join(
+            reglegend = ('<div class="legend">' + "".join(
                 f'<span class="lg"><i class="dot {reg}"></i>{_REGION_COLORS[reg][2]}</span>'
                 for reg in present) + '</div>')
 
@@ -906,7 +906,7 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
             f'data-src="{_html.escape(source)}" '
             f'data-ver="{1 if r.get("verified") else 0}">'
             f'<div class="svg">{svg}</div>'
-            + legend
+            + reglegend
             + f'<div class="meta">{meta}</div>'
             f'<div class="badges"><span class="badge {"ok" if r.get("verified") else "no"}">{v}</span>'
             f'{whbadge}{actbadge}{srcbadge}</div>'
@@ -932,7 +932,23 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
     chembl_ctrl = (f'<label class="grp"><input type="checkbox" id="chonly"> '
                    f'ChEMBL-linked only <span class="n">({n_chembl})</span></label>'
                    if n_chembl else "")
+    # grading key: what each A/B/C or +/++/+++ bin means in THIS patent, shown once.
+    # Only the bins actually present on the cards are listed, each with its colour.
+    legend_key = ""
+    if legend:
+        items = []
+        for g in sorted(k for k in legend if k in cats):
+            desc = re.sub(r"DC\s?so", "DC50", (legend[g].get("desc") or "").strip(),
+                          flags=re.I)
+            if desc:
+                items.append(f'<span class="grade g{_grade_class(g)}">'
+                             f'{_html.escape(("grade " + g) if g.isalpha() else g)}'
+                             f'</span> {_html.escape(desc)}')
+        if items:
+            legend_key = ('<div class="gradekey"><b>grading key</b> '
+                          + " · ".join(items) + "</div>")
     doc = _HTML_TMPL.replace("__TITLE__", _html.escape(title)) \
+                    .replace("__LEGEND_KEY__", legend_key) \
                     .replace("__N__", str(len(cards))) \
                     .replace("__WH_OPTS__", wh_opts) \
                     .replace("__CAT_OPTS__", cat_opts) \
@@ -987,6 +1003,8 @@ _HTML_TMPL = """<!DOCTYPE html>
  .grade.gp3{background:#d8f5de;color:#136a2e}.grade.gp4{background:#cdeedd;color:#0f5a3c}
  .grade.gp2{background:#fdeccd;color:#8a5a13}.grade.gp1{background:#f7dada;color:#8a2020}
  .grade.gpm{background:#ededf0;color:#6a6a72}
+ .gradekey{margin:0 0 .6rem;font-size:.78rem;color:#555;line-height:1.9}
+ .gradekey b{color:#333;margin-right:.3rem;text-transform:uppercase;letter-spacing:.03em;font-size:.7rem}
  .act{font-size:.8rem;font-weight:600}
  .chembl{font-size:.78rem;background:#eef6ff;border-radius:6px;padding:.25rem .45rem;line-height:1.35}
  .chembl a{color:#1763c7;text-decoration:none;font-weight:600}
@@ -1053,12 +1071,14 @@ _HTML_TMPL = """<!DOCTYPE html>
    .smi{background:#111;color:#ddd;border-color:#333}
    .bar input,.bar select{background:#15161a;color:#e8e8ea;border-color:#3a3c44}
    .meta{color:#c2c2cc}.props{color:#d2d2db}.panel h3{color:#c3c3ce}
+   .gradekey{color:#b7b7c0}.gradekey b{color:#d6d6de}
    .grade{background:#2a2b33;color:#d8d8de}.src{background:#2a2b33;color:#c7c7cf}
    .svg{border-color:#3a3c44}
    .regions{border-top-color:#ffffff24}.rtab td{border-top-color:#ffffff1a}.dot{border-color:#fff3}
  }
 </style></head><body>
 <h1>__TITLE__</h1>
+__LEGEND_KEY__
 <div class="bar">
  <input id="q" placeholder="search: patent, example, recruiter, warhead, activity, InChIKey, SMILES…">
  <select id="cat"><option value="">activity: any grade</option>__CAT_OPTS__
