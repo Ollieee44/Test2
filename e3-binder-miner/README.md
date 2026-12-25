@@ -340,9 +340,15 @@ linker.
 
 **What generalises, and what doesn't.** The **E3 warhead** region is the broadly
 reliable part — validated on unrelated degrader classes (VHL and CRBN PROTACs:
-MZ1, ACBI1, dBET6, ARV-471/vepdegestrant, ARV-110/bavdegalutamide), the highlighted
+MZ1, ACBI1, dBET6, ARV-471/vepdegestrant, ARV-110/bavdegalutamide, and newer
+clinical degraders NX-2127, CFT8634, KT-474, DT-2216), the highlighted
 warhead always contains the recruiter pharmacophore and **never bleeds into the
-target ligand** (worst case it is slightly under-inclusive). The **linker↔POI
+target ligand** (worst case it is slightly under-inclusive). The warhead spans the
+whole recruiter ligand, not just the minimal handle: the VHL *tert*-leucine cap and
+P1 aryl, and — for the newer *aryl/phenyl-glutarimide* cereblon binders that carry
+the pocket aryl as a separate ring on the imide rather than a fused benzo (CFT8634,
+the aryl-dihydrouracils) — that imide aryl too. Self-contained phthalimides are left
+as their bare imide. The **linker↔POI
 boundary is a heuristic that does not generalise across patents** (a POI with a
 fused core plus a pendant aromatic can be mis-split). So the viewer's **default is
 E3-only**: it colours just the warhead (`chem.warhead_region`) and shows its

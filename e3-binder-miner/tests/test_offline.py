@@ -1339,6 +1339,36 @@ def test_warhead_region_reliable_across_classes():
         assert "." not in wh["smiles"], ("warhead fragment must be connected", e3)
 
 
+def test_decompose_regions_crbn_aryl_glutarimide():
+    """Newer 'phenyl/aryl-glutarimide' cereblon binders (e.g. CFT8634) carry the
+    pocket aryl as a separate ring on the imide, not a fused benzo. That aryl belongs
+    in the warhead, so the linker starts past it -- but a self-contained phthalimide
+    (whose exit is NOT such an aryl) must be left exactly as its bare imide."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    benzene = Chem.MolFromSmarts("c1ccccc1")
+    # CFT8634 / sendegobresib -- aniline(F)-glutarimide: the fluorophenyl is absorbed.
+    cft = ("COc1cc(-c2cn(C)c(=O)c(C)c2C)cc(OC)c1CN1CC[C@H](N2CCN(c3ccc(N[C@H]4CCC(=O)"
+           "NC4=O)cc3F)CC2)C(F)(F)C1")
+    reg = chem.decompose_regions(cft)
+    assert reg["warhead"]["e3"] == "CRBN"
+    wh = Chem.MolFromSmiles(reg["warhead"]["smiles"])
+    assert wh.HasSubstructMatch(benzene), "phenyl-glutarimide aryl must be in the warhead"
+    assert wh.HasSubstructMatch(Chem.MolFromSmarts("[F]")), "its terminal F rides along"
+    assert reg["warhead"]["mw"] > 200, "bare glutarimide (128) means the aryl was dropped"
+    for reg_name in ("warhead", "linker", "poi"):
+        assert "." not in (reg.get(reg_name, {}).get("smiles") or ""), reg_name
+    # dBET6 -- a fused-benzo phthalimide: its exit atom is the aliphatic linker, not an
+    # imide aryl, so the warhead stays the self-contained phthalimide-glutarimide.
+    dbet6 = ("Cc1sc2c(c1C)C(c1ccc(Cl)cc1)=N[C@@H](CC(=O)NCCCCCCCCNC(=O)COc1cccc3c1"
+             "C(=O)N(C1CCC(=O)NC1=O)C3=O)c1nnc(C)n1-2")
+    whd = chem.decompose_regions(dbet6)["warhead"]
+    assert whd["e3"] == "CRBN" and abs(whd["mw"] - 258.2) < 1.0, (
+        "phthalimide warhead must not grow into the linker", whd["mw"])
+
+
 def test_decompose_regions_vhl_cap():
     """The VHL warhead must span its conserved N-acyl tert-leucine cap, so the linker
     starts at the real spacer (the thioether/cyclohexyl) rather than mid-ligand. The

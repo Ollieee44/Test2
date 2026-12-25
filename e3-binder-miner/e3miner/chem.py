@@ -510,6 +510,48 @@ def _grow_warhead_cap(mol, warhead, a_rest, poi_atoms):
     return grown
 
 
+def _grow_imide_aryl(mol, warhead, a_rest, poi_atoms):
+    """Newer 'aryl/phenyl-glutarimide' cereblon binders put an aromatic ring directly
+    on the imide where classic phthalimides carry a fused benzo (e.g. CFT8634). Absorb
+    that single ring plus its terminal decorations into the warhead so the cereblon
+    ligand is whole and the linker starts at the ring's onward bond.
+
+    Fires only when the first linker atom IS an aromatic ring atom bonded to the imide
+    core (optionally across one bridging N/O) AND that ring has exactly one onward
+    branch toward the POI -- so a fused-benzo phthalimide (whose exit atom is not such
+    an aryl) and a central linker ring are both left untouched, and the warhead never
+    grows into the linker."""
+    grown = set(warhead)
+    poi = set(poi_atoms)
+    atom = mol.GetAtomWithIdx(a_rest)
+    start, bridge = a_rest, []
+    if not atom.GetIsAromatic():
+        heavy = [nb for nb in atom.GetNeighbors() if nb.GetAtomicNum() > 1]
+        cand = [nb.GetIdx() for nb in atom.GetNeighbors()
+                if nb.GetIsAromatic() and nb.GetIdx() not in grown]
+        if len(heavy) <= 2 and len(cand) == 1:        # a lone NH / O bridge to the aryl
+            bridge, start = [a_rest], cand[0]
+        else:
+            return grown
+    sysset = next((s for s in _ring_systems(mol) if start in s), None)
+    if (sysset is None or (sysset & poi) or len(sysset) > 10
+            or not all(mol.GetAtomWithIdx(a).GetIsAromatic() for a in sysset)):
+        return grown
+    ext = {nb.GetIdx() for r in sysset
+           for nb in mol.GetAtomWithIdx(r).GetNeighbors() if nb.GetIdx() not in sysset}
+    ring_bonds = {b.GetIdx() for r in sysset for b in mol.GetAtomWithIdx(r).GetBonds()
+                  if b.GetOtherAtomIdx(r) in ext}
+    onward = [x for x in ext if x not in grown and x not in bridge
+              and (_component(mol, {x}, ring_bonds) & poi)]
+    if len(onward) != 1:                              # not a terminal binder aryl
+        return grown
+    grown |= set(bridge) | sysset
+    for x in ext:                                     # terminal decorations only
+        if x not in grown and x not in onward:
+            grown |= (_component(mol, {x}, ring_bonds) - poi)
+    return grown
+
+
 def decompose_regions(smiles: str) -> dict:
     """Partition a degrader's atoms into three regions for highlighting and
     per-region profiling: the **E3 warhead** (confident, from the recruiter SMARTS),
@@ -579,6 +621,14 @@ def decompose_regions(smiles: str) -> dict:
     if e3 == "VHL":
         warhead_atoms = _grow_warhead_cap(m, warhead_atoms, a_rest, poi_atoms)
         linker_atoms = allatoms - warhead_atoms - poi_atoms
+    elif e3 == "CRBN":
+        # newer phenyl/aryl-glutarimide cereblon binders carry the pocket aryl as a
+        # separate ring on the imide (not a fused benzo); take it into the warhead so
+        # the linker starts past it. Self-contained phthalimides are unchanged.
+        grown = _grow_imide_aryl(m, warhead_atoms, a_rest, poi_atoms)
+        if grown != warhead_atoms:
+            warhead_atoms = grown
+            linker_atoms = allatoms - warhead_atoms - poi_atoms
     # the linker must be the single connected spacer between warhead and POI; a stray
     # island (e.g. a nitrile/cyclopropane cap left behind by the cap growth) is merged
     # back into the region it actually hangs off -- the warhead unless it only touches
