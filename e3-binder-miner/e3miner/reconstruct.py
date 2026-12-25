@@ -945,8 +945,9 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
                              f'{_html.escape(("grade " + g) if g.isalpha() else g)}'
                              f'</span> {_html.escape(desc)}')
         if items:
-            legend_key = ('<div class="gradekey"><b>grading key</b> '
-                          + " · ".join(items) + "</div>")
+            legend_key = ('<div class="gradekey"><b>grading key</b>'
+                          + "".join(f'<span class="gk">{it}</span>' for it in items)
+                          + "</div>")
     doc = _HTML_TMPL.replace("__TITLE__", _html.escape(title)) \
                     .replace("__LEGEND_KEY__", legend_key) \
                     .replace("__N__", str(len(cards))) \
@@ -1003,8 +1004,9 @@ _HTML_TMPL = """<!DOCTYPE html>
  .grade.gp3{background:#d8f5de;color:#136a2e}.grade.gp4{background:#cdeedd;color:#0f5a3c}
  .grade.gp2{background:#fdeccd;color:#8a5a13}.grade.gp1{background:#f7dada;color:#8a2020}
  .grade.gpm{background:#ededf0;color:#6a6a72}
- .gradekey{margin:0 0 .6rem;font-size:.78rem;color:#555;line-height:1.9}
- .gradekey b{color:#333;margin-right:.3rem;text-transform:uppercase;letter-spacing:.03em;font-size:.7rem}
+ .gradekey{margin:0 0 .6rem;font-size:.78rem;color:#555}
+ .gradekey b{display:block;color:#333;margin:0 0 .25rem;text-transform:uppercase;letter-spacing:.03em;font-size:.7rem}
+ .gradekey .gk{display:block;margin:.18rem 0;line-height:1.5}
  .act{font-size:.8rem;font-weight:600}
  .chembl{font-size:.78rem;background:#eef6ff;border-radius:6px;padding:.25rem .45rem;line-height:1.35}
  .chembl a{color:#1763c7;text-decoration:none;font-weight:600}
