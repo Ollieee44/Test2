@@ -603,6 +603,85 @@ def contained_handle(smiles: str) -> str:
     return recruiter_detail(smiles)[2]
 
 
+_VHL_STEREO_TEMPLATES = None
+
+
+def _vhl_stereo_templates():
+    """Stereo-defined fragments for the conserved VHL ligand, matched as
+    substructures to graft their configuration. '*' stands for any substituent, so
+    one template covers the carboxamide and the 2-aryl (generalized) variants."""
+    global _VHL_STEREO_TEMPLATES
+    if _VHL_STEREO_TEMPLATES is None:
+        _VHL_STEREO_TEMPLATES = []
+        if HAVE_RDKIT:
+            for s in ("O[C@@H]1C[C@@H](*)N(*)C1",       # (2S,4R)-4-hydroxyproline core
+                      "O=C(*)[C@@H](N*)[CX4](*)(*)*"):   # (S)-tert-leucine alpha carbon
+                                                          # (quaternary C: tert-butyl
+                                                          # or a thioether-modified cap)
+                t = Chem.MolFromSmarts(s)               # SMARTS: '*' matches any atom
+                if t is not None:
+                    _VHL_STEREO_TEMPLATES.append(t)
+    return _VHL_STEREO_TEMPLATES
+
+
+def _graft_template(mol, templ) -> bool:
+    """Write ``templ``'s tetrahedral configuration onto the atoms of ``mol`` it
+    matches, correcting each centre for the permutation between the template's
+    neighbour order and the molecule's. Centres the molecule already defines are
+    left untouched, so stereo recovered from a clean name is never overwritten."""
+    match = mol.GetSubstructMatch(templ)
+    if not match:
+        return False
+    cw, ccw = Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW
+    did = False
+    for tatom in templ.GetAtoms():
+        ct = tatom.GetChiralTag()
+        if ct not in (cw, ccw):
+            continue
+        matom = mol.GetAtomWithIdx(match[tatom.GetIdx()])
+        if matom.GetChiralTag() in (cw, ccw):
+            continue
+        mapped = [match[n.GetIdx()] for n in tatom.GetNeighbors()]
+        actual = [n.GetIdx() for n in matom.GetNeighbors()]
+        if sorted(mapped) != sorted(actual):       # same neighbour set or skip
+            continue
+        perm = [actual.index(x) for x in mapped]
+        inv = sum(1 for i in range(len(perm)) for j in range(i + 1, len(perm))
+                  if perm[i] > perm[j])
+        tag = ct
+        if inv % 2:
+            tag = ccw if ct == cw else cw
+        matom.SetChiralTag(tag)
+        did = True
+    return did
+
+
+def graft_vhl_stereo(smiles: str) -> str:
+    """Return ``smiles`` with the conserved VHL-ligand stereochemistry written onto
+    the warhead -- (2S,4R)-4-hydroxyproline + (S)-tert-leucine, the configuration of
+    VH032 and every VHL recruiter in this class. Reconstructions from OCR'd names are
+    usually flat because the stereodescriptors are mangled, but the E3-ligand geometry
+    is conserved and known, so it is grafted here rather than guessed. Target-side
+    (POI / linker) centres are left exactly as the source gave them, never invented.
+    Returns the input unchanged if RDKit is absent, the SMILES will not parse, the
+    recruiter is not VHL, or no template matches."""
+    if not (HAVE_RDKIT and smiles) or recruiter_e3(smiles) != "VHL":
+        return smiles
+    m = Chem.MolFromSmiles(smiles)
+    if m is None:
+        return smiles
+    changed = False
+    for t in _vhl_stereo_templates():
+        changed = _graft_template(m, t) or changed
+    if not changed:
+        return smiles
+    try:
+        Chem.AssignStereochemistry(m, cleanIt=True, force=True)
+        return Chem.MolToSmiles(m)
+    except Exception:                               # noqa: BLE001
+        return smiles
+
+
 def recruiter_e3(smiles: str) -> str:
     """E3 ligase key of a recruiter warhead contained in the molecule, e.g.
     'VHL' or 'CRBN', or '' if none is recognised. This is what lets a molecule

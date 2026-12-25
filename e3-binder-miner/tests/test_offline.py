@@ -1276,6 +1276,32 @@ def test_decompose_regions_poi_consistency():
         assert lk is None or not lk.HasSubstructMatch(pyrimidine), (e3, "pyrimidine in linker")
 
 
+def test_graft_vhl_stereo():
+    """The conserved VHL-ligand stereochemistry is grafted onto a flat warhead as
+    (2S,4R)-4-hydroxyproline + (S)-tert-leucine, without touching the constitution or
+    the target-side centres, and non-VHL recruiters are left untouched."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    from rdkit.Chem import rdCIPLabeler, rdMolDescriptors
+    flat = "CC(=O)NC(C(=O)N1CC(O)CC1C(=O)NCc1ccc(-c2scnc2C)cc1)C(C)(C)C"
+    g = chem.graft_vhl_stereo(flat)
+    assert "@" in g and g != flat, "no stereo grafted onto flat VHL ligand"
+    mf = Chem.MolFromSmiles(flat); mg = Chem.MolFromSmiles(g)
+    # constitution (hence mass) is unchanged -- only configuration was added
+    assert rdMolDescriptors.CalcMolFormula(mf) == rdMolDescriptors.CalcMolFormula(mg)
+    rdCIPLabeler.AssignCIPLabels(mg)
+    labels = sorted(a.GetProp("_CIPCode") for a in mg.GetAtoms() if a.HasProp("_CIPCode"))
+    assert labels == ["R", "S", "S"], ("expected (2S,4R)+(S)", labels)
+    # idempotent + never overrides stereo the source already defined
+    assert chem.graft_vhl_stereo(g) == g
+    # a CRBN degrader is not VHL -> returned unchanged
+    crbn = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
+            "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
+    assert chem.graft_vhl_stereo(crbn) == crbn
+
+
 def test_decompose_regions_vhl_cap():
     """The VHL warhead must span its conserved N-acyl tert-leucine cap, so the linker
     starts at the real spacer (the thioether/cyclohexyl) rather than mid-ligand. The

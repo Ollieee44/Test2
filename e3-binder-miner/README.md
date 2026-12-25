@@ -310,6 +310,15 @@ irreparably mangled descriptor is stripped and the correct constitution is still
 recovered. Each verified SMILES is then profiled through `chem.py` (properties,
 recruiter warhead, triage).
 
+Because those mangled descriptors are usually dropped, most reconstructions start
+*flat*. The **E3-ligand stereochemistry is conserved and known**, though, so it is
+grafted back from a template rather than guessed: `chem.graft_vhl_stereo` writes the
+VHL configuration — **(2S,4R)-4-hydroxyproline + (S)-tert-leucine**, the VH032
+chemotype — onto the warhead atoms matched by the recruiter SMARTS (the drawings
+then carry wedges and R/S labels). Only the warhead is set; the **POI and linker
+centres are left exactly as the source name supplied them, never invented**, and
+CRBN glutarimide centres (racemic in this family) are left undefined.
+
 **Biological activity** written *inline* in an example's body text (`IC50`, `EC50`,
 `DC50`, `Dmax`, `Kd`, `Ki`, … with a value and unit) is pulled alongside the
 structure and carried into every output. Note that many degrader patents render

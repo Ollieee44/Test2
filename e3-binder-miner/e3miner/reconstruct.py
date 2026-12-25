@@ -360,12 +360,21 @@ def _analyse(smiles: str) -> dict:
         from . import chem
         if not chem.HAVE_RDKIT:
             return {}
-        p = chem.from_smiles(smiles)
-        e3, tier, handle = chem.recruiter_detail(smiles)
+        # The conserved VHL-ligand stereochemistry is known, so graft it onto the
+        # warhead before profiling; the mangled OCR'd names usually drop it. This only
+        # adds warhead configuration -- target-side centres keep whatever the source
+        # supplied -- and does not touch the constitution, so mass verification stands.
+        grafted = chem.graft_vhl_stereo(smiles)
+        p = chem.from_smiles(grafted)
+        e3, tier, handle = chem.recruiter_detail(grafted)
         out = {"mw": p.mw, "logp": p.logp, "hbd": p.hbd, "hba": p.hba,
                "tpsa": p.tpsa, "rotb": p.rotb, "inchikey": p.inchikey,
                "recruiter_e3": e3 or "", "warhead": handle or "",
                "warhead_tier": tier or "", "triage": chem.triage(p)}
+        if grafted != smiles:
+            out["smiles"] = grafted
+            out["warhead_stereo"] = "grafted"
+        smiles = grafted
         if handle:
             reg = chem.decompose_regions(smiles)
             if reg:
@@ -728,6 +737,7 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         """2D SVG, atoms/bonds tinted by region (warhead / linker / POI) when a
         decomposition is available, else a plain depiction."""
         dd = rdMolDraw2D.MolDraw2DSVG(300, 220)
+        dd.drawOptions().addStereoAnnotation = True     # show (R)/(S) and wedges
         region_of, acol = {}, {}
         for reg, (rgb, _hex, _lab) in _REGION_COLORS.items():
             info = (regions or {}).get(reg)
