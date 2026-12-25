@@ -1060,6 +1060,8 @@ def test_reconstruct_exports(tmp_path):
             and ">  <linker_MW>" in sdf and ">  <POI_MW>" in sdf
         assert ">  <InChIKey>" in sdf and ">  <ChEMBL_ID>" in sdf and "CHEMBL25" in sdf
         assert ">  <ChEMBL_activity>" in sdf and ">  <ChEMBL_targets>" in sdf
+        # default (general) view: E3 warhead only -- the reliable region. No
+        # linker/POI colouring, since that split does not generalise across patents.
         n = rc.write_html(rows, tmp_path / "x.html")
         assert n == 2
         html = (tmp_path / "x.html").read_text()
@@ -1071,14 +1073,19 @@ def test_reconstruct_exports(tmp_path):
         # per-card data attributes drive the filters
         assert 'data-wh="VHL (hydroxyproline) · canonical"' in html
         assert 'data-cat="A"' in html and 'data-tpsa="63.6"' in html
-        # #5 decomposition: linker filter/sort + three-region (warhead/linker/POI)
-        # highlight legend and per-region property table
-        assert 'data-k="linker"' in html and 'data-linker="5.0"' in html
-        assert 'class="legend"' in html and "E3 warhead" in html and "POI ligand" in html
-        assert 'class="dot warhead"' in html and 'class="dot linker"' in html \
-            and 'class="dot poi"' in html
-        assert 'class="regions"' in html and 'class="rtab"' in html
-        assert "linker (5 atoms)" in html
+        # the E3 warhead is highlighted and profiled; POI/linker are NOT shown
+        assert 'class="legend"' in html and "E3 warhead" in html
+        assert 'class="dot warhead"' in html and 'class="regions"' in html \
+            and 'class="rtab"' in html
+        assert "POI ligand" not in html and 'class="dot poi"' not in html
+        assert "linker (5 atoms)" not in html and 'class="dot linker"' not in html
+        # opt-in full split restores the three-region map (for a validated patent)
+        rc.write_html(rows, tmp_path / "x3.html", three_region=True)
+        html3 = (tmp_path / "x3.html").read_text()
+        assert "E3 warhead" in html3 and "POI ligand" in html3
+        assert 'class="dot warhead"' in html3 and 'class="dot linker"' in html3 \
+            and 'class="dot poi"' in html3
+        assert "linker (5 atoms)" in html3 and "linker/POI heuristic" in html3
         # #9 substructure search + #10 export/copy controls
         assert 'id="smarts"' in html and "RDKit_minimal.js" in html
         assert 'id="dlcsv"' in html and 'id="copyall"' in html and 'class="copy"' in html
@@ -1300,6 +1307,36 @@ def test_graft_vhl_stereo():
     crbn = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
             "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
     assert chem.graft_vhl_stereo(crbn) == crbn
+
+
+def test_warhead_region_reliable_across_classes():
+    """The E3-only region is the broadly reliable output: for unrelated degrader
+    classes (a VHL BRD4 PROTAC and a CRBN BRD4 PROTAC, neither from the training
+    patent) the warhead contains the recruiter pharmacophore and never overlaps the
+    rest of the molecule, and no linker/POI is returned."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    cases = {
+        # MZ1 (VHL / BRD4) and dBET6 (CRBN / BRD4)
+        "VHL": "Cc1ncsc1-c1ccc(CNC(=O)[C@@H]2C[C@@H](O)CN2C(=O)[C@@H](NC(=O)COCCOCCOCC"
+               "NC(=O)C[C@@H]2N=C(c3ccc(Cl)cc3)c3c(sc(C)c3C)-n3c(C)nnc32)C(C)(C)C)cc1",
+        "CRBN": "Cc1sc2c(c1C)C(c1ccc(Cl)cc1)=N[C@@H](CC(=O)NCCCCCCCCNC(=O)COc1cccc3c1"
+                "C(=O)N(C1CCC(=O)NC1=O)C3=O)c1nnc(C)n1-2",
+    }
+    for e3, smi in cases.items():
+        reg = chem.warhead_region(smi)
+        assert set(reg) == {"warhead"}, ("E3-only must return warhead alone", e3, set(reg))
+        wh = reg["warhead"]
+        assert wh["e3"] == e3 and wh.get("atoms") and wh.get("smiles")
+        m = Chem.MolFromSmiles(smi)
+        core = set()
+        for _n, _e3, q, _t in chem._handle_smarts():
+            core |= set(m.GetSubstructMatch(q))
+        whset = set(wh["atoms"])
+        assert core and core <= whset, ("pharmacophore core must be inside warhead", e3)
+        assert "." not in wh["smiles"], ("warhead fragment must be connected", e3)
 
 
 def test_decompose_regions_vhl_cap():

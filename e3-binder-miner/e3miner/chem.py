@@ -491,9 +491,18 @@ def _grow_warhead_cap(mol, warhead, a_rest, poi_atoms):
                         mol.GetAtomWithIdx(b.GetOtherAtomIdx(a)).GetAtomicNum() == 8
                         for b in atom.GetBonds())
         n_methyl = sum(1 for nb in nbrs if nb.GetAtomicNum() == 6 and len(_heavy(nb.GetIdx())) == 1)
+        # the VHL ligand's benzylamine tether: a methylene (or methine) between the
+        # already-absorbed 2-carboxamide and the P1 aromatic. Absorb it so the growth
+        # reaches that ring -- the ring rule above then keeps the P1 aryl in the
+        # warhead and starts the linker at its aryl ether -- instead of stopping at a
+        # plain -CH2- the way an un-branched benzyl would. (An alpha-methyl benzyl is
+        # already caught as "branched"; a plain benzyl is not, which is the gap.)
+        benzylic = (z == 6 and any(nb.GetIdx() in grown for nb in atom.GetNeighbors())
+                    and any(nb.GetIsAromatic() for nb in atom.GetNeighbors()))
         # cap-like: amide N, carbonyl C, a terminal atom, or a branched/gem-dialkyl C.
         # a plain chain carbon (two heavy neighbours, not branched) is spacer -> stop.
-        is_cap = z == 7 or has_dbl_o or len(nbrs) == 1 or (z == 6 and (len(nbrs) >= 3 or n_methyl >= 2))
+        is_cap = (z == 7 or has_dbl_o or len(nbrs) == 1
+                  or (z == 6 and (len(nbrs) >= 3 or n_methyl >= 2)) or benzylic)
         if not is_cap:
             continue
         grown.add(a)
@@ -596,6 +605,19 @@ def decompose_regions(smiles: str) -> dict:
     if poi_atoms:
         out["poi"] = {**_region_props(m, poi_atoms), "atoms": sorted(poi_atoms)}
     return out
+
+
+def warhead_region(smiles: str) -> dict:
+    """The confident **E3 warhead** region alone -- ``{"warhead": {...}}`` with its
+    atoms, fragment SMILES, MW/cLogP/HBD/HBA/TPSA and the E3 key/tier -- or ``{}`` if
+    no recruiter is found. This is the broadly reliable part of the decomposition:
+    validated across unrelated degrader classes (VHL and CRBN), the highlighted
+    warhead always contains the recruiter pharmacophore and never bleeds into the
+    target ligand (worst case it is slightly under-inclusive). Prefer it over
+    :func:`decompose_regions` wherever only the E3 portion must be trusted; the
+    linker↔POI split there is a heuristic that does not generalise across patents."""
+    reg = decompose_regions(smiles)
+    return {"warhead": reg["warhead"]} if reg.get("warhead") else {}
 
 
 def contained_handle(smiles: str) -> str:

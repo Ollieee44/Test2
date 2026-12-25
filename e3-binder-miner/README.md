@@ -336,13 +336,24 @@ multi-ring head together, then the linker is cut at the single bond where that h
 meets the bridge — so a shared target head (e.g. a sulfoximine-aniline-pyrimidine-
 azole STAT6 ligand) is captured the **same way whether the degrader is VHL- or
 CRBN-based**, instead of collapsing to one ring and stranding the rest in the
-linker. The warhead cut is reliable; the linker↔POI boundary is a heuristic, so
-those two are indicative rather than exact.
+linker.
+
+**What generalises, and what doesn't.** The **E3 warhead** region is the broadly
+reliable part — validated on unrelated degrader classes (VHL and CRBN PROTACs:
+MZ1, ACBI1, dBET6, ARV-471/vepdegestrant, ARV-110/bavdegalutamide), the highlighted
+warhead always contains the recruiter pharmacophore and **never bleeds into the
+target ligand** (worst case it is slightly under-inclusive). The **linker↔POI
+boundary is a heuristic that does not generalise across patents** (a POI with a
+fused core plus a pendant aromatic can be mis-split). So the viewer's **default is
+E3-only**: it colours just the warhead (`chem.warhead_region`) and shows its
+properties. Pass `three_region=True` (`write_html`) to opt into the full
+warhead/linker/POI map on a patent where it has been validated — as this family's
+own viewer does.
 Each region gets its own fragment SMILES and **MW / cLogP / HBD / HBA / TPSA**,
-and the **linker length** (acyclic linker atoms) is measured. In the viewer the
-three regions are **colour-highlighted directly on the 2D depiction** (warhead
-red, linker amber, POI blue) with a legend and a per-region property table; the
-warhead/linker/POI SMILES and each region's MW ride along in every export.
+and the **linker length** (acyclic linker atoms) is measured. Regions are
+**colour-highlighted directly on the 2D depiction** (warhead red, linker amber,
+POI blue) with a legend and a per-region property table; the warhead/linker/POI
+SMILES and each region's MW ride along in every export.
 
 **Outputs** (under `-o DIR`): a table in `summary.md`; `reconstructions.csv`
 (patent, example, obs/calc `[M+H]+`, verified, recruiter, warhead, linker length,
@@ -358,8 +369,9 @@ filters (text, MW / cLogP / HBD / HBA / TPSA / linker-length ranges, activity
 grade, warhead sub-type, source, verified-only, ChEMBL-linked-only), multi-key
 sort, a **substructure search** box (SMARTS or SMILES, powered by RDKit.js — the
 one feature that reaches the network, and it degrades gracefully offline),
-per-card **copy-SMILES**, the **three-region warhead/linker/POI highlight** with a
-per-region property table, and **download-the-filtered-selection** as CSV. The SDF and HTML need RDKit and the xlsx needs openpyxl; if an
+per-card **copy-SMILES**, the **E3 warhead highlight** (or the full three-region
+map with `three_region=True`) with a per-region property table, and
+**download-the-filtered-selection** as CSV. The SDF and HTML need RDKit and the xlsx needs openpyxl; if an
 extra is missing that one file is skipped with a note and the rest are still
 written.
 

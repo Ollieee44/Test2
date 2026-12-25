@@ -713,7 +713,8 @@ def _warhead_label(r: dict) -> str:
     return f"{wh} · {tier}" if tier else wh
 
 
-def write_html(rows: list[dict], path, title: str = "Reconstructed structures") -> int:
+def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
+               three_region: bool = False) -> int:
     """Write a self-contained interactive viewer: a responsive, density-adjustable
     grid of 2D depictions (inline SVG from RDKit) with per-structure data and rich
     live filters (text, MW / cLogP / HBD / HBA / TPSA / linker-length ranges,
@@ -774,7 +775,13 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         if (r.get("chembl_id") or "").strip():
             n_chembl += 1
         regions = r.get("regions") or {}
-        svg = _draw(m, regions)
+        # The E3 warhead highlight is reliable across degrader classes; the
+        # linker/POI split is a heuristic that does not generalise, so the default
+        # (general) view shows only the warhead. three_region=True opts into the full
+        # split for a patent where it has been validated.
+        shown = ("warhead", "linker", "poi") if three_region else ("warhead",)
+        draw_regions = {k: v for k, v in regions.items() if k in shown}
+        svg = _draw(m, draw_regions)
         v = "✅ mass-verified" if r.get("verified") else (
             "unverified" if r.get("obs_mh") is None else "✗ mass mismatch")
         whlabel = _warhead_label(r)
@@ -796,7 +803,7 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
             (f"HBD {hbd:.0f}" if hbd != "" else ""),
             (f"HBA {hba:.0f}" if hba != "" else ""),
             (f"TPSA {tpsa:.0f}" if tpsa != "" else ""),
-            (f"linker {linker:.0f}" if linker != "" else ""),
+            (f"linker {linker:.0f}" if linker != "" and three_region else ""),
         ] if x)
         act = _html.escape(r.get("activity_str", "") or "")
         actbadge = (f'<span class="grade g{_html.escape(cat)}">grade {_html.escape(cat)}</span>'
@@ -806,7 +813,7 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         srcbadge = (f'<span class="src">{_html.escape(source)}</span>' if source else "")
         # three-region map (warhead / linker / POI): a colour legend tied to the
         # highlighted depiction, plus a per-region property table with copy buttons.
-        present = [reg for reg in ("warhead", "linker", "poi") if regions.get(reg)]
+        present = [reg for reg in shown if regions.get(reg)]
         legend = regtable = ""
         if present:
             legend = ('<div class="legend">' + "".join(
@@ -830,9 +837,15 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
                     f'<td>{_cell(info, "mw")}</td><td>{_cell(info, "tpsa")}</td>'
                     f'<td>{_cell(info, "hbd")}</td><td>{_cell(info, "hba")}</td>'
                     f'<td>{_cell(info, "logp", 1)}</td><td>{cbtn}</td></tr>')
+            # full view labels the three regions and flags the heuristic split; the
+            # default E3-only view presents the warhead alone as the reliable region.
+            summary = ('regions: warhead · linker · POI '
+                       '<span class="hint">(warhead exact; linker/POI heuristic)</span>'
+                       if three_region else
+                       'E3 warhead <span class="hint">(from recruiter SMARTS)</span>')
             regtable = (
-                '<details class="regions"><summary>regions: warhead · linker · POI '
-                '<span class="hint">(warhead exact; linker/POI heuristic)</span></summary>'
+                f'<details class="regions"{"" if three_region else " open"}>'
+                f'<summary>{summary}</summary>'
                 '<table class="rtab"><thead><tr><th></th><th>MW</th><th>TPSA</th>'
                 '<th>HBD</th><th>HBA</th><th>cLogP</th><th></th></tr></thead><tbody>'
                 + "".join(trs) + '</tbody></table></details>')
