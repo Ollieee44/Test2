@@ -1580,6 +1580,36 @@ def test_patent_tables_extract_and_merge(tmp_path):
     assert r1["activity_str"] == "DC50=9 nM"              # inline reading preserved
 
 
+def test_viewer_grade_badge_symbol_buckets():
+    """The viewer's potency pill + filter understand +/++/+++ / +/- buckets, not
+    just A-E letters: a CSS-safe class alias (since '+' is illegal in a class), the
+    bare symbol as the label, and the dropdown option + badge both present in HTML."""
+    from e3miner import reconstruct as rc
+    assert rc._grade_class("A") == "A" and rc._grade_class("E") == "E"
+    assert rc._grade_class("+++") == "p3" and rc._grade_class("+") == "p1"
+    assert rc._grade_class("+/-") == "pm" and rc._grade_class("\u00b1") == "pm"
+    # letter grade keeps 'grade X'; a symbol bucket shows the bare symbol
+    assert rc._grade_badge("A") == '<span class="grade gA">grade A</span>'
+    assert rc._grade_badge("+++") == '<span class="grade gp3">+++</span>'
+    assert rc._grade_badge("+/-") == '<span class="grade gpm">+/-</span>'
+    assert rc._grade_badge("") == ""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    import tempfile
+    import pathlib
+    rows = [{"patent": "p", "example": "x", "smiles": "C", "obs_mh": None,
+             "verified": False, "source": "", "activity_category": "+++",
+             "activity_str": "+++"}]
+    with tempfile.TemporaryDirectory() as d:
+        out = pathlib.Path(d) / "v.html"
+        rc.write_html(rows, out)
+        h = out.read_text()
+    assert 'class="grade gp3">+++<' in h          # coloured pill in the card
+    assert '<option value="+++">+++ (1)</option>' in h   # filter lists the bucket
+    assert ".grade.gp3{" in h                     # colour rule emitted
+
+
 def test_patent_tables_plus_buckets_pdf(tmp_path):
     """A +/++/+++ symbol-bucket table (a convention the STAT6 patent does not use)
     extracts via the reading-order text fallback, with the legend decoded to nM."""

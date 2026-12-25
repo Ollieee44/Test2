@@ -713,6 +713,27 @@ def _warhead_label(r: dict) -> str:
     return f"{wh} · {tier}" if tier else wh
 
 
+# A potency bin is a letter grade (A-E) or a symbol bucket (+, ++, +++, +/-).
+# '+' is not a legal CSS class character, so a badge needs a safe alias; the colour
+# ramp then runs strongest -> weakest the same way A->E does (green -> red -> grey).
+_GRADE_CLASS = {"+": "p1", "++": "p2", "+++": "p3", "++++": "p4", "+/-": "pm",
+                "\u00b1": "pm"}
+
+
+def _grade_class(cat: str) -> str:
+    """CSS-safe suffix for a potency badge class ('+++' -> 'gp3', 'A' -> 'gA')."""
+    return _GRADE_CLASS.get(cat, cat if cat.isalpha() else "x")
+
+
+def _grade_badge(cat: str) -> str:
+    """Potency pill: 'grade A' for a letter, the bare symbol for a +/++/+++ bucket."""
+    if not cat:
+        return ""
+    import html as _html
+    label = f"grade {cat}" if cat.isalpha() else cat
+    return f'<span class="grade g{_grade_class(cat)}">{_html.escape(label)}</span>'
+
+
 def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
                three_region: bool = False) -> int:
     """Write a self-contained interactive viewer: a responsive, density-adjustable
@@ -806,8 +827,7 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
             (f"linker {linker:.0f}" if linker != "" and three_region else ""),
         ] if x)
         act = _html.escape(r.get("activity_str", "") or "")
-        actbadge = (f'<span class="grade g{_html.escape(cat)}">grade {_html.escape(cat)}</span>'
-                    if cat else "")
+        actbadge = _grade_badge(cat)
         whbadge = (f'<span class="wh">{_html.escape(whlabel)}</span>' if whlabel else "")
         source = (r.get("source") or "").strip()
         srcbadge = (f'<span class="src">{_html.escape(source)}</span>' if source else "")
@@ -904,8 +924,10 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
         for k, n in sorted(warheads.items()))
     if not wh_opts:
         wh_opts = '<span class="muted">none detected</span>'
-    cat_opts = "".join(f'<option value="{_html.escape(c)}">grade {_html.escape(c)} ({cats[c]})</option>'
-                       for c in sorted(cats))
+    cat_opts = "".join(
+        f'<option value="{_html.escape(c)}">'
+        f'{_html.escape(("grade " + c) if c.isalpha() else c)} ({cats[c]})</option>'
+        for c in sorted(cats))
 
     chembl_ctrl = (f'<label class="grp"><input type="checkbox" id="chonly"> '
                    f'ChEMBL-linked only <span class="n">({n_chembl})</span></label>'
@@ -961,6 +983,10 @@ _HTML_TMPL = """<!DOCTYPE html>
  .grade{background:#eee;color:#444}
  .grade.gA{background:#d8f5de;color:#136a2e}.grade.gB{background:#e8f3cf;color:#4a6a13}
  .grade.gC{background:#fdeccd;color:#8a5a13}.grade.gD{background:#f7dada;color:#8a2020}
+ .grade.gE{background:#f7dada;color:#8a2020}
+ .grade.gp3{background:#d8f5de;color:#136a2e}.grade.gp4{background:#cdeedd;color:#0f5a3c}
+ .grade.gp2{background:#fdeccd;color:#8a5a13}.grade.gp1{background:#f7dada;color:#8a2020}
+ .grade.gpm{background:#ededf0;color:#6a6a72}
  .act{font-size:.8rem;font-weight:600}
  .chembl{font-size:.78rem;background:#eef6ff;border-radius:6px;padding:.25rem .45rem;line-height:1.35}
  .chembl a{color:#1763c7;text-decoration:none;font-weight:600}
