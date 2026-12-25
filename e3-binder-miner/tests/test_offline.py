@@ -1495,6 +1495,28 @@ def test_patent_tables_text_functions():
         == "DC50=120; Dmax=85"
     assert pt.activity_label({}) == ""
     assert pt._norm_metric("DCso") == "DC50" and pt._norm_metric("D max") == "Dmax"
+    # a metric header with its unit in parens still normalises to the bare metric,
+    # and the unit is recoverable separately
+    assert pt._norm_metric("DC50 (nM)") == "DC50" and pt._norm_metric("Ki (nM)") == "Ki"
+    assert pt._header_unit("DC50 (nM)") == "nM" and pt._header_unit("Dmax (%)") == "%"
+    assert pt._norm_metric("pIC50") == "pIC50"            # not mis-read as IC50
+    # numeric label now also surfaces Ki / Kd
+    assert pt.activity_label({"IC50": "7 nM", "Ki": "2.1 nM"}) == "IC50=7 nM; Ki=2.1 nM"
+
+    # SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
+    # grades, with the = separator optional, and legend units folded to nM.
+    for tok in ("+", "++", "+++", "+/-", "\u00b1"):
+        assert pt._is_grade(tok), tok
+    assert pt._norm_grade("\u00b1") == "+/-" and pt._norm_grade("++") == "++"
+    plus = pt.parse_legend(
+        "+++ = DC50 < 100 nM\n"
+        "++  DC50 0.1-1 uM\n"            # no '=' separator, micromolar
+        "+ = DC50 > 1 uM\n"
+        "+/- = inactive")
+    assert set(plus) == {"+++", "++", "+", "+/-"}
+    assert plus["+++"]["dc50_nM"] == "<100"
+    assert plus["+"]["dc50_nM"] == ">1000"                # 1 uM folded to 1000 nM
+    assert pt.activity_label({"category": "+++", "dc50_nM": "<100"}) == "+++ (DC50<100 nM)"
 
 
 def test_patent_tables_discovery(tmp_path):
@@ -1556,6 +1578,61 @@ def test_patent_tables_extract_and_merge(tmp_path):
     assert r2["activity_str"].startswith("A (") and r2["activity_source"] == "table"
     r1 = next(r for r in recon["results"] if r["example"] == "EXAMPLE 1")
     assert r1["activity_str"] == "DC50=9 nM"              # inline reading preserved
+
+
+def test_patent_tables_plus_buckets_pdf(tmp_path):
+    """A +/++/+++ symbol-bucket table (a convention the STAT6 patent does not use)
+    extracts via the reading-order text fallback, with the legend decoded to nM."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        return
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Table 3. Degradation potency.")
+    page.insert_text((72, 90), "+++ = DC50 < 100 nM")
+    page.insert_text((72, 108), "++ = DC50 0.1-1 uM")
+    page.insert_text((72, 126), "+ = DC50 > 1 uM")
+    y = 160
+    for ex, g in [(1, "+++"), (2, "++"), (3, "+"), (4, "+++"), (5, "++"),
+                  (6, "+"), (7, "+++")]:
+        page.insert_text((72, y), str(ex)); page.insert_text((150, y), g)
+        y += 16
+    pdf = tmp_path / "plus.pdf"
+    doc.save(str(pdf))
+    res = pt.extract_tables(str(pdf))
+    assert res["available"] and len(res["rows"]) == 7, res.get("reason")
+    assert res["by_example"][1]["category"] == "+++"
+    assert res["by_example"][1]["dc50_nM"] == "<100"
+    assert res["by_example"][3]["dc50_nM"] == ">1000"      # 1 uM -> nM
+    assert pt.activity_label(res["by_example"][1]) == "+++ (DC50<100 nM)"
+
+
+def test_patent_tables_numeric_header_units_pdf(tmp_path):
+    """A born-digital numeric table ('Example | DC50 (nM) | Dmax (%)') with bare
+    numbers in the cells -- the common layout the STAT6 patent (letter grades) never
+    exercised. Gated on reportlab for a real vector table that find_tables() reads."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        return
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+        from reportlab.lib import colors
+    except Exception:
+        return                                             # reportlab not installed
+    pdf = tmp_path / "numeric.pdf"
+    data = [["Example", "DC50 (nM)", "Dmax (%)"]] + \
+        [[str(i), f"{v}", f"{d}"] for i, v, d in
+         [(1, 3.2, 95), (2, 12, 88), (3, 140, 72), (4, 0.9, 98), (5, 56, 91)]]
+    t = Table(data)
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.grey)]))
+    SimpleDocTemplate(str(pdf), pagesize=A4).build([t])
+    res = pt.extract_tables(str(pdf))
+    assert res["available"] and len(res["rows"]) == 5, res.get("reason")
+    assert res["by_example"][1]["DC50"] == "3.2 nM"        # header unit re-attached
+    assert res["by_example"][1]["Dmax"] == "95 %"
+    assert pt.activity_label(res["by_example"][4]) == "DC50=0.9 nM; Dmax=98 %"
 
 
 if __name__ == "__main__":
