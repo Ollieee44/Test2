@@ -42,7 +42,9 @@ import re
 
 log = logging.getLogger("e3miner.patent_tables")
 
-_METRICS = ("DC50", "IC50", "EC50", "Dmax", "Kd", "Ki", "pIC50")
+_METRICS = ("DC50", "IC50", "EC50", "Dmax", "Kd", "Ki", "pIC50",
+            # p-scaled (negative-log) variants: unitless, higher = more potent
+            "pDC50", "pEC50", "pDmax", "pKd", "pKi")
 _GRADES = ("A", "B", "C", "D", "E")
 
 # A categorical potency bin is either a LETTER grade (A/B/C/D/E) or a SYMBOL bucket
@@ -191,10 +193,12 @@ def _norm_metric(s: str) -> str:
     """Canonical metric name from a header/legend token, tolerating a trailing unit
     in parens: 'DC50 (nM)' / 'DCso' / 'Dmax(%)' all normalise to the metric alone."""
     s = re.sub(r"\s+", "", s).upper().replace("DCSO", "DC50")
-    m = re.search(r"PIC50|DC50|IC50|EC50|DMAX|KD|KI", s)   # PIC50 before IC50
+    # p-prefixed log metrics (pDC50 = -log10 DC50) are matched before their bases
+    m = re.search(r"PDC50|PEC50|PIC50|PDMAX|PKD|PKI|DC50|IC50|EC50|DMAX|KD|KI", s)
     key = m.group(0) if m else s
     return {"DC50": "DC50", "IC50": "IC50", "EC50": "EC50", "DMAX": "Dmax",
-            "KD": "Kd", "KI": "Ki", "PIC50": "pIC50"}.get(key, key)
+            "KD": "Kd", "KI": "Ki", "PIC50": "pIC50", "PDC50": "pDC50",
+            "PEC50": "pEC50", "PDMAX": "pDmax", "PKD": "pKd", "PKI": "pKi"}.get(key, key)
 
 
 def _header_unit(s: str) -> str:
@@ -266,8 +270,11 @@ def _table_page_indices(doc) -> list[int]:
         header_metric = re.search(
             r"(?:DC\s?50|DCso|IC\s?50|EC\s?50|Dmax|Kd|Ki|pIC50)\s*[(\[]?\s*"
             r"(?:nM|\u00b5M|\u03bcM|uM|pM|mM|%)", t, re.I)
+        # p-scaled columns are unitless, so they carry no unit for header_metric to
+        # anchor on; the distinctive 'pDC50/pEC50/pKi' token + example rows is enough.
+        plog_metric = re.search(r"p(?:DC|IC|EC)\s?50|pDmax|pK[di]", t)
         if ((grades >= 5 and nums >= 5) or (vals >= 4 and metric)
-                or (header_metric and nums >= 4)):
+                or (header_metric and nums >= 4) or (plog_metric and nums >= 4)):
             out.append(i)
     return out
 
@@ -436,7 +443,8 @@ def activity_label(row: dict) -> str:
     else the grade with its decoded range."""
     nums = [f"{m}={row[k]}" for m, k in (("DC50", "DC50"), ("IC50", "IC50"),
             ("EC50", "EC50"), ("Dmax", "Dmax"), ("Ki", "Ki"), ("Kd", "Kd"),
-            ("pIC50", "pIC50")) if row.get(k)]
+            ("pIC50", "pIC50"), ("pDC50", "pDC50"), ("pEC50", "pEC50"),
+            ("pDmax", "pDmax"), ("pKd", "pKd"), ("pKi", "pKi")) if row.get(k)]
     if nums:
         return "; ".join(nums)
     cat = row.get("category")

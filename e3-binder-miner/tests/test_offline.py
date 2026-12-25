@@ -1500,8 +1500,13 @@ def test_patent_tables_text_functions():
     assert pt._norm_metric("DC50 (nM)") == "DC50" and pt._norm_metric("Ki (nM)") == "Ki"
     assert pt._header_unit("DC50 (nM)") == "nM" and pt._header_unit("Dmax (%)") == "%"
     assert pt._norm_metric("pIC50") == "pIC50"            # not mis-read as IC50
-    # numeric label now also surfaces Ki / Kd
+    # p-scaled (negative-log) metrics normalise to their own name, not the base
+    assert pt._norm_metric("pDC50") == "pDC50" and pt._norm_metric("pDmax50") == "pDmax"
+    assert pt._norm_metric("pKi") == "pKi" and pt._norm_metric("pEC50") == "pEC50"
+    assert pt._norm_metric("DC50 (nM)") == "DC50"         # base still wins when no 'p'
+    # numeric label now also surfaces Ki / Kd and the p-scaled metrics
     assert pt.activity_label({"IC50": "7 nM", "Ki": "2.1 nM"}) == "IC50=7 nM; Ki=2.1 nM"
+    assert pt.activity_label({"pDC50": "8.3", "pDmax": "7.9"}) == "pDC50=8.3; pDmax=7.9"
 
     # SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
     # grades, with the = separator optional, and legend units folded to nM.
@@ -1669,6 +1674,34 @@ def test_patent_tables_numeric_header_units_pdf(tmp_path):
     assert res["by_example"][1]["DC50"] == "3.2 nM"        # header unit re-attached
     assert res["by_example"][1]["Dmax"] == "95 %"
     assert pt.activity_label(res["by_example"][4]) == "DC50=0.9 nM; Dmax=98 %"
+
+
+def test_patent_tables_plog_metrics_pdf(tmp_path):
+    """A p-scaled table ('Example | pDC50 | pDmax50', as the Ciulli multivalent-
+    degrader patent reports) has unitless columns, so page detection anchors on the
+    distinctive pDC50 token, the values keep no spurious unit, and the metrics
+    normalise to pDC50 / pDmax (not DC50 / Dmax)."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        return
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+        from reportlab.lib import colors
+    except Exception:
+        return
+    pdf = tmp_path / "plog.pdf"
+    data = [["Example", "pDC50", "pDmax50"]] + \
+        [[str(i), f"{a}", f"{b}"] for i, a, b in
+         [(1, 8.3, 7.9), (2, 7.1, 7.2), (3, 9.0, 8.1), (4, 6.4, 6.0)]]
+    t = Table(data)
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.grey)]))
+    SimpleDocTemplate(str(pdf), pagesize=A4).build([t])
+    res = pt.extract_tables(str(pdf))
+    assert res["available"] and len(res["rows"]) == 4, res.get("reason")
+    assert res["by_example"][1]["pDC50"] == "8.3"          # unitless, no unit attached
+    assert "DC50" not in res["by_example"][1]              # not mis-filed as base DC50
+    assert pt.activity_label(res["by_example"][3]) == "pDC50=9.0; pDmax=8.1"
 
 
 if __name__ == "__main__":
