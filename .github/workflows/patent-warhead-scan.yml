@@ -34,6 +34,10 @@ on:
         description: "Reconstruct & mass-verify the example structures (on by default; slower, installs RDKit + OPSIN). Untick to scan text only."
         type: boolean
         default: true
+      recognise_structures:
+        description: "Also read compound DRAWINGS with the DECIMER recogniser (for examples given only as images). Opt-in: large TensorFlow install + a ~330 MB model (cached after the first run). Needs reconstruct on."
+        type: boolean
+        default: false
       pdf_url:
         description: "Optional: fetch one more PDF from a direct URL (put its patent number in 'patents')."
         required: false
@@ -73,6 +77,9 @@ jobs:
     # (push), since that is the "upload a PDF and get everything" path.
     env:
       DO_RECON: ${{ (github.event_name != 'workflow_dispatch' || inputs.reconstruct) && 'true' || 'false' }}
+      # DECIMER drawing-recognition is opt-in on a manual run only (never on an
+      # auto-run), and only meaningful alongside reconstruct.
+      DO_DECIMER: ${{ (github.event_name == 'workflow_dispatch' && inputs.recognise_structures && inputs.reconstruct) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -123,6 +130,11 @@ jobs:
             pip install pymupdf pytesseract
             sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr || true
           fi
+          # Opt-in structure-drawing recogniser (heavy: TensorFlow + a ~330 MB
+          # model, cached by the step below). Everything else runs without it.
+          if [ "$DO_DECIMER" = "true" ]; then
+            pip install decimer
+          fi
 
       # Show which uploaded PDFs are available to scan (number <- filename).
       - name: List uploaded patents
@@ -133,6 +145,15 @@ jobs:
             python -m e3miner.patent_scan --pdf-dir patents --list-pdfs || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Persist the ~330 MB DECIMER model across runs (stable key, so the first
+      # opt-in run downloads it and later runs restore it instead).
+      - name: Cache DECIMER model
+        if: ${{ env.DO_DECIMER == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.data/DECIMER-V2
+          key: decimer-model-v2
 
       - name: Restore HTTP cache
         uses: actions/cache@v4
