@@ -1801,6 +1801,43 @@ def test_fetch_patent_text_kind_code_resolution():
     assert "kind code" in m3["note"] and "WO2025101942A1" in m3["note"]
 
 
+def test_markush_config_loading():
+    """A patent's Markush scaffold (and extra linker fragments) can be registered from
+    a JSON config with no code change: entries merge into SERIES, string example keys
+    coerce to int, new library fragments append, invalid entries are skipped, and the
+    shipped example file is valid. The reconstruct check is gated on OPSIN/RDKit."""
+    import json, os, tempfile
+    from e3miner import markush as mk, reconstruct as rc
+    d = tempfile.mkdtemp()
+    entry = dict(mk.SERIES["WO2025101942A1"])
+    entry["assignments"] = {str(k): v for k, v in entry["assignments"].items()}
+    cfg = {"series": {"WOCFGTEST1A1": entry},
+           "library": [{"name": "zz-demo-linker",
+                        "yl": "9-(({R})amino)-3-azaspiro[5.5]undecan-3-yl"}]}
+    p = os.path.join(d, "markush_series.json")
+    json.dump(cfg, open(p, "w"))
+    nlib = len(mk.LINKER_LIBRARY)
+    added = mk.load_series_config([p])
+    assert added == 1 and "WOCFGTEST1A1" in mk.SERIES
+    assert list(mk.SERIES["WOCFGTEST1A1"]["assignments"]) == [2, 3, 4, 5]   # int keys
+    assert len(mk.LINKER_LIBRARY) == nlib + 1                                # fragment added
+    # invalid entries are skipped, not fatal
+    bad = os.path.join(d, "bad.json")
+    json.dump({"BADPUB": {"variables": []}}, open(bad, "w"))
+    assert mk.load_series_config([bad]) == 0
+    # the shipped example template is valid JSON with a usable entry
+    ex = os.path.join(os.path.dirname(__file__), "..", "patents",
+                      "markush_series.example.json")
+    data = json.load(open(ex, encoding="utf-8"))
+    assert mk._valid_series_entry(data["series"]["WO2025101942A1"])
+    # end-to-end: a config-registered patent reconstructs + mass-verifies
+    if rc.opsin_available() and rc.rdkit_available():
+        res = mk.reconstruct_series(mk.SERIES["WOCFGTEST1A1"],
+                                    {2: 832.4, 3: 874.3, 4: 846.4, 5: 820.3})
+        assert len(res) == 4
+        assert all(r["confidence"] == "mass-verified" for r in res.values())
+
+
 def test_markush_smiles_engine():
     """SMILES-level generic-core engine: molzip assembly, core/variable decomposition
     round-trip, and mass-gated enumeration over fragment SMILES -- the path used when

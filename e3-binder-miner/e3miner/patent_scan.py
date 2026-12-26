@@ -325,6 +325,9 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
                 rc["total"] = len(rc["results"])
                 # reconstruct the image-only structures by mass-gated enumeration
                 # against this patent's scaffold (when one is registered in SERIES).
+                # Merge any external (config-file) Markush scaffolds first, so a
+                # third party can register a patent as data without a code change.
+                markush.ensure_config_loaded()
                 # Try the raw input, the UCID, and the UCID without separators --
                 # SERIES is keyed by the full publication number (e.g.
                 # "WO2025101942A1"), so a scan that resolved from a bare

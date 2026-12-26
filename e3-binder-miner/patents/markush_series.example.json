@@ -1,0 +1,29 @@
+{
+  "_README": "Copy this file to 'markush_series.json' (same folder) and edit it to register a patent whose examples are defined only inside a Markush/variable-group TABLE. The scanner loads patents/markush_series.json automatically (or files named in $E3MINER_MARKUSH_SERIES). No code change is needed. Fields beginning with _ are ignored.",
+  "_schema": {
+    "series": "object: publication number -> scaffold entry",
+    "entry.reference_example": "int: the fully-named example the scaffold was derived from",
+    "entry.variables": "list of the patent's variable-slot labels, e.g. [\"Y1\"] or [\"R1\",\"R2\"]",
+    "entry.template": "OPSIN-parseable NAME of the whole molecule with each variable as a {Label} slot, e.g. ...-3-({Y1})benzenesulfonamide",
+    "entry.fixed": "object: constant sub-groups the varied fragment carries, each a {Label} used inside a library 'yl', e.g. {\"R\": \"...\"}",
+    "entry.assignments": "object: example number -> { slot label -> library fragment name } (the identity read from each row's drawing; mass then CONFIRMS it)",
+    "library": "optional list of extra bivalent linker fragments, each {\"name\": ..., \"yl\": OPSIN substituent name with an {R} slot}; reference these by name in assignments"
+  },
+  "series": {
+    "WO2025101942A1": {
+      "reference_example": 1,
+      "variables": ["Y1"],
+      "template": "N-(4-((1H-pyrazol-1-yl)methyl)-2,3-dihydrobenzofuro[7,6-d]isoxazol-8-yl)-3-({Y1})benzenesulfonamide",
+      "fixed": {"R": "((S)-1-(2-((S)-2,6-dioxopiperidin-3-yl)-1-oxoisoindolin-5-yl)pyrrolidin-3-yl)methyl"},
+      "assignments": {
+        "2": {"Y1": "octahydropyrrolo[3,4-c]pyrrole (cis)"},
+        "3": {"Y1": "3,9-diazaspiro[5.5]undecane"},
+        "4": {"Y1": "2,7-diazaspiro[3.5]nonane"},
+        "5": {"Y1": "4-aminopiperidine"}
+      }
+    }
+  },
+  "library": [
+    {"name": "2,6-diazaspiro[3.3]heptane", "yl": "6-({R})-2,6-diazaspiro[3.3]heptan-2-yl"}
+  ]
+}

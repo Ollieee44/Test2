@@ -50,6 +50,26 @@ prefix is fine (`…-WO2026215237A1_almirall.pdf` still resolves). Files with no
 recognisable number are ignored. These PDFs are large and committed only for
 convenience — delete ones you no longer need.
 
+## Markush / variable-group tables (examples defined only in a table)
+
+Some patents give a handful of examples not as named paragraphs but as rows of a
+Markush table — a shared core drawn once, with only a variable group (e.g. `Y1`,
+`R1`) and the reported `[M+H]+` per row. The scanner reconstructs these by grafting
+candidate fragments onto the patent's scaffold and keeping the one whose mass matches
+(it refuses to guess when two candidates share a mass).
+
+To register a patent's scaffold **as data, with no code change**, copy
+`markush_series.example.json` to `markush_series.json` in this folder and edit it; a
+scan loads it automatically (or set `$E3MINER_MARKUSH_SERIES` to a path). Each entry
+carries the whole-molecule `template` name with a `{Y1}` slot, the constant `fixed`
+groups, and per-example `assignments` naming the fragment in each row. The file's
+`_schema` block documents every field.
+
+Note: the scaffold is authored once from a fully-named reference example. The varied
+position is defined by the patent's *core drawing* (an image), so it can't be
+inferred automatically without structure-image recognition — this config is how you
+supply it. New linker fragments can be added inline via the optional `library` list.
+
 ## Alternatives
 
 - **Direct URL:** put the patent number in *patents* and a direct-download link in
