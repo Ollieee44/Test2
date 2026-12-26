@@ -8,10 +8,12 @@ name: Patent warhead scan
 # 4-hydroxypyrrolidine warhead).
 #
 # Run from the Actions tab: "Patent warhead scan" -> "Run workflow", and type the
-# patent numbers. Results: a table on the run page + a downloadable
-# "patent-warhead-scan" artifact (patents.json, summary.md). Tick "reconstruct"
-# to also rebuild & mass-verify the example structures (slower; adds RDKit+OPSIN
-# and a reconstructions.csv to the artifact).
+# patent numbers. Results: a table on the run page + downloadable artifacts. The
+# run page lists both a "download all" bundle ("patent-warhead-scan") and each
+# output on its own -- "report-html", "structures-sdf", "data-xlsx",
+# "reconstructions-csv" and "summary-and-data" -- so you can grab just the format
+# you want. Tick "reconstruct" to also rebuild & mass-verify the example structures
+# (slower; adds RDKit+OPSIN and the per-format reconstruction files).
 #
 # Biological-activity TABLE: GitHub's Run-workflow form can't take a file upload,
 # so the job scans the e3-binder-miner/patents/ folder instead. Upload PDFs there
@@ -195,10 +197,64 @@ jobs:
         if: always() && env.OUT != ''
         run: cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
 
-      - name: Upload results
+      # "Download all": the whole output folder in one bundle.
+      - name: Upload results (all)
         if: always() && env.OUT != ''
         uses: actions/upload-artifact@v4
         with:
           name: patent-warhead-scan
           path: e3-binder-miner/${{ env.OUT }}
+          retention-days: 90
+
+      # Individually downloadable outputs, so you can grab just the HTML viewer, the
+      # SDF, the Excel or the CSV without the whole bundle. Each is skipped silently
+      # when its file is absent (e.g. the reconstruction files when "reconstruct" is
+      # off, or the Excel when openpyxl is unavailable).
+      - name: Upload HTML viewer
+        if: always() && env.OUT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-html
+          path: e3-binder-miner/${{ env.OUT }}/reconstructions.html
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload SDF
+        if: always() && env.OUT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: structures-sdf
+          path: e3-binder-miner/${{ env.OUT }}/reconstructions.sdf
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload Excel
+        if: always() && env.OUT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-xlsx
+          path: e3-binder-miner/${{ env.OUT }}/reconstructions.xlsx
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload CSV
+        if: always() && env.OUT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: reconstructions-csv
+          path: e3-binder-miner/${{ env.OUT }}/reconstructions.csv
+          if-no-files-found: ignore
+          retention-days: 90
+
+      # Lightweight data+summary (JSON report, markdown summary, per-patent activity).
+      - name: Upload summary + data
+        if: always() && env.OUT != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: summary-and-data
+          path: |
+            e3-binder-miner/${{ env.OUT }}/summary.md
+            e3-binder-miner/${{ env.OUT }}/patents.json
+            e3-binder-miner/${{ env.OUT }}/activity_*.csv
+          if-no-files-found: ignore
           retention-days: 90
