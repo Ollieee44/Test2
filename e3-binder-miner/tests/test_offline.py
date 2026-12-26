@@ -1670,6 +1670,70 @@ def test_table_activity_ocr_grid():
             assert c == "" or (len(c) == 1 and c in "ABCDE")
 
 
+def test_markush_find_tables_and_merge():
+    """'Table N. Examples X - Y' structure tables are located with their image, and
+    merge_roster adds the image-only examples as mass-only rows (structure pending)
+    while backfilling a missing mass on an example already reconstructed."""
+    from e3miner import markush
+    text = ('intro Table 1. Examples 2 - 5 <img id="z" '
+            'src="/api/assets/attachment/1/imgf086.tif"/> caption '
+            'Table 3. HiBiT KAT6A Degradation <img src="/api/assets/attachment/2/imgf098.tif"/>')
+    tabs = markush.find_markush_tables(text)
+    assert len(tabs) == 1                              # the grade table is not Markush
+    assert tabs[0]["num"] == 1 and tabs[0]["examples"] == [2, 3, 4, 5]
+    assert tabs[0]["src"] == "/api/assets/attachment/1/imgf086.tif"
+
+    results = [{"example": "Example 1", "obs_mh": 846.2, "smiles": "CCO"},
+               {"example": "Example 6", "obs_mh": None, "smiles": "CC"}]
+    roster = {2: {"obs_mh": 832.4, "table": 1, "source": "markush-image"},
+              6: {"obs_mh": 860.4, "table": 1, "source": "markush-image"}}
+    assert markush.merge_roster(results, roster) == 1   # only #2 is new (#6 present)
+    assert results[1]["obs_mh"] == 860.4                # backfilled onto existing #6
+    new = next(r for r in results if r["example"] == "Example 2")
+    assert new["smiles"] == "" and new["obs_mh"] == 832.4
+    assert new["source"] == "markush-image" and "Table 1" in new["note"]
+
+
+def test_markush_extract_roster_ocr():
+    """extract_roster OCRs the example-number and [M+H] columns of a Markush table
+    image; example numbers fall back to the caption range when a cell is unread.
+    Gated on the optional image deps."""
+    import io
+    import types
+    from e3miner import markush
+    if not markush._deps():
+        return
+    from PIL import Image, ImageDraw, ImageFont
+    rows = [("Ex", "Y1", "[M+H]"), ("2", "", "832.4"), ("3", "", "874.3")]
+    cols, rh, W = [0, 150, 500, 760], 72, 760
+    H = rh * len(rows)
+    img = Image.new("L", (W, H), 255)
+    dr = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 34)
+    except Exception:
+        font = ImageFont.load_default()
+    for i in range(len(rows) + 1):
+        dr.line([(0, i * rh), (W, i * rh)], fill=0, width=3)
+    for x in cols:
+        dr.line([(x, 0), (x, H)], fill=0, width=3)
+    for ri, row in enumerate(rows):
+        for ci, t in enumerate(row):
+            dr.text((cols[ci] + 30, ri * rh + 16), t, fill=0, font=font)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    png = buf.getvalue()
+    text = 'Table 1. Examples 2 - 3 <img src="/api/assets/attachment/9/imgf.tif"/>'
+    http = types.SimpleNamespace(s=types.SimpleNamespace(
+        get=lambda url, timeout=0: types.SimpleNamespace(content=png)))
+    roster = markush.extract_roster(http, text)
+    assert set(roster) == {2, 3}                       # via OCR or caption fallback
+    for n in (2, 3):
+        assert roster[n]["source"] == "markush-image" and roster[n]["table"] == 1
+        mh = roster[n]["obs_mh"]
+        assert mh is None or 800 < mh < 900            # best-effort mass OCR
+
+
 def test_patent_tables_symbol_buckets():
     """SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
     grades, with the = separator optional, and legend units folded to nM."""

@@ -262,6 +262,22 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
                              "reason": f"{type(e).__name__}: {e}"[:200],
                              "rows": [], "by_example": {}, "images": []}
     if reconstruct:
+        # Markush roster: examples defined only inside a structure-table image
+        # ("Table N. Examples X - Y"), which the name feed and LeadMine never see.
+        # OCR their example-number + [M+H] columns so every example is accounted for
+        # (structure pending a recogniser). Added BEFORE the activity merge so these
+        # rows also pick up their grades.
+        try:
+            from . import markush
+            roster = markush.extract_roster(http, text)
+            rc = out.get("reconstruction")
+            if roster and rc is not None and rc.get("results") is not None:
+                out["markush_roster"] = roster
+                rc["markush_added"] = markush.merge_roster(rc["results"], roster)
+                rc["total"] = len(rc["results"])
+        except Exception as e:                          # noqa: BLE001
+            log.warning("markush roster failed for %s: %s", patent_number, e)
+    if reconstruct:
         # image-table activity: patents that print the potency table as an IMAGE
         # with only the grade legend as prose (e.g. WO2025101942A1). Best-effort OCR
         # of the grid, flagged image-ocr; never fails the base scan.
