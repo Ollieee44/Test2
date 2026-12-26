@@ -1528,8 +1528,71 @@ def test_patent_number_from_filename():
     assert f("WO2025101942.pdf") == "WO2025101942"         # no kind code
     assert f("notapatent.pdf") is None
 
-    # SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
-    # grades, with the = separator optional, and legend units folded to nM.
+
+def test_example_records_inline_layout():
+    """A patent whose text has no <p> paragraphs -- delimited by [NNNN] markers with
+    the name written inline as 'Example N. <name>' and an 'LC-MS calc. .. Found:'
+    mass (e.g. WO2025101942A1) -- is segmented on the Example boundaries, the name
+    cut at the first synthesis cue, and the final-product Found: mass taken."""
+    from e3miner import reconstruct as rc
+    text = (
+        "General methods follow. Example 1. N-(4-methylphenyl)benzenesulfonamide "
+        "<img id='x'/> [0313] To a solution of foo (1 g) was added bar. "
+        "LC-MS calc. for C13H13NO2S [M+H]<sup>+</sup>: m/z = 248.1; Found: 248.0. "
+        "[0314] Example 2. 4-chloro-N-phenylbenzamide [0315] A mixture of baz. "
+        "LC-MS calc. for C13H10ClNO [M+H]+: m/z = 232.0; Found: 232.1."
+    )
+    recs = rc.example_records(text)
+    assert len(recs) == 2
+    assert recs[0]["example"] == "Example 1"
+    assert recs[0]["name"] == "N-(4-methylphenyl)benzenesulfonamide"
+    assert recs[0]["mh"] == 248.0                          # the Found: value, not calc
+    assert recs[1]["name"] == "4-chloro-N-phenylbenzamide"
+    assert recs[1]["mh"] == 232.1
+    # the paragraph layout (standalone 'Example N' then a name paragraph) still works
+    para = ("<p>Example 1</p><p>N-phenylacetamide</p>"
+            "<p>MS (ESI m/z): 136.1 [M+H]+</p><p>Example 2</p><p>aniline</p>")
+    pr = rc.example_records(para)
+    assert [r["example"] for r in pr] == ["Example 1", "Example 2"]
+    assert pr[0]["name"] == "N-phenylacetamide" and pr[0]["mh"] == 136.1
+
+
+def test_patent_leadmine_source():
+    """fetch_structures parses SureChEMBL LeadMine 'Mol' entities into a
+    name->SMILES map (de-duplicated, skipping unresolved/non-chemical entities),
+    and smiles_for_name tolerates long-name truncation via a prefix match."""
+    from e3miner import patent_leadmine as pl
+
+    def http_with(entities):
+        return type("H", (), {"json": lambda self, url: {"entities": entities}})()
+
+    r = pl.fetch_structures(http_with([
+        {"entityType": "Mol", "resolvedForm": "CCO", "entityText": "ethanol"},
+        {"entityType": "Mol", "resolvedForm": "c1ccccc1", "entityText": "benzene"},
+        {"entityType": "Mol", "resolvedForm": "None", "entityText": "unresolved"},
+        {"entityType": "GeneOrProtein", "resolvedForm": "x", "entityText": "KAT6"},
+        {"entityType": "Mol", "resolvedForm": "CCO", "entityText": "ethanol"},   # dup
+    ]), "WO-1-A1")
+    assert r["available"] and r["count"] == 2              # CCO, c1ccccc1 distinct
+    assert pl.smiles_for_name(r, "Ethanol") == "CCO"       # case/space-insensitive
+    assert pl.smiles_for_name(r, "nonexistent") is None
+    long = ("N-(4-((1H-Pyrazol-1-yl)methyl)-2,3-dihydrobenzofuro[7,6-d]"
+            "isoxazol-8-yl)benzenesulfonamide")
+    r2 = pl.fetch_structures(http_with([
+        {"entityType": "Mol", "resolvedForm": "C1=CC=CC=C1", "entityText": long}]), "u")
+    assert pl.smiles_for_name(r2, long + " 3-bromo") == "C1=CC=CC=C1"   # prefix match
+
+    class Boom:
+        def json(self, url):
+            raise RuntimeError("HTTP 500")
+    bad = pl.fetch_structures(Boom(), "WO-1-A1")
+    assert bad["available"] is False and bad["by_name"] == {}
+
+
+def test_patent_tables_symbol_buckets():
+    """SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
+    grades, with the = separator optional, and legend units folded to nM."""
+    from e3miner import patent_tables as pt
     for tok in ("+", "++", "+++", "+/-", "\u00b1"):
         assert pt._is_grade(tok), tok
     assert pt._norm_grade("\u00b1") == "+/-" and pt._norm_grade("++") == "++"

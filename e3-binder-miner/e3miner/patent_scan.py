@@ -216,8 +216,20 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
                     image_smiles = structure_ocr.example_smiles_from_pdf(pdf)
                 except Exception as e:                  # noqa: BLE001
                     log.warning("image OCR failed for %s: %s", patent_number, e)
+            # fourth source: SureChEMBL's own LeadMine structure resolution for the
+            # named EXAMPLE compounds (pre-resolved SMILES; still mass-gated).
+            leadmine = None
+            try:
+                from . import patent_leadmine
+                leadmine = patent_leadmine.fetch_structures(
+                    http, meta.get("ucid") or ucid(patent_number))
+                if not leadmine.get("available"):
+                    leadmine = None
+            except Exception as e:                          # noqa: BLE001
+                log.warning("leadmine fetch failed for %s: %s", patent_number, e)
             out["reconstruction"] = _recon.reconstruct_patent(
-                text, pdf_names=pdf_names, image_smiles=image_smiles)
+                text, pdf_names=pdf_names, image_smiles=image_smiles,
+                leadmine=leadmine)
             if chembl:
                 # link each reconstructed structure to measured ChEMBL bioactivity
                 # by InChIKey. Best-effort: never fails the reconstruction.
