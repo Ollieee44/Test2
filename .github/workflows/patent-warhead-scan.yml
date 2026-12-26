@@ -83,6 +83,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # A plain-language banner at the top of the run summary, so whoever uploaded
+      # a PDF can see how the scan is running and what the options would change.
+      - name: Run mode
+        run: |
+          {
+            echo "### How this scan is running"
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "- Started manually via **Run workflow**."
+            else
+              echo "- Auto-started by a change under \`patents/\` (e.g. a PDF upload)."
+            fi
+            echo "- Rebuild & mass-verify structures (**reconstruct**): \`${DO_RECON}\`"
+            echo "- Read compound **drawings** (DECIMER, **recognise_structures**): \`${DO_DECIMER}\`"
+            if [ "$DO_DECIMER" != "true" ]; then
+              echo "- Tip: to read compounds a patent shows only as pictures, use **Run workflow** and tick **recognise_structures** (slower)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

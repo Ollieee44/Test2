@@ -15,11 +15,29 @@ on linearisation), so the PDF is the way to recover it.
    it; its **job summary** shows the results inline, and the `patent-warhead-scan`
    artifact holds the files.
 
+## Which boxes do I tick?
+
+**For a normal upload: none.** Committing a PDF here starts the full scan on its own
+— structures rebuilt and checked against the patent's reported masses, activity
+tables read. You don't touch any checkbox.
+
+Checkboxes appear **only** if you start a scan yourself with **Actions ▸ Patent
+warhead scan ▸ Run workflow**. In plain terms:
+
+| Box | Leave it… | What it does |
+| --- | --- | --- |
+| **reconstruct** | **ticked** (the default) | Rebuilds each example's structure and verifies it against the patent's reported mass. Untick only for a quick text-only warhead check. |
+| **recognise_structures** | **unticked** (the default) | Reads compounds the patent shows *only as drawings* (the DECIMER recogniser). Slower, with a large one-time download. Tick it only if a normal scan missed compounds that appear as pictures. |
+
+So the simple rule: **upload a PDF → you're done.** Only reach for *Run workflow* to
+re-scan a selection, or to tick *recognise_structures* for a patent that draws its
+compounds instead of naming them.
+
 Every auto-run scans **every** PDF in this folder. To scan just a selection (or to
 re-run without changing files), use **Actions ▸ Patent warhead scan ▸ Run
 workflow** and type specific numbers in *patents* (blank = all). Each run's job
-summary opens with a *"Patent PDFs available in `patents/`"* list, so you can see
-what is here and what the numbers are without opening files.
+summary opens with a run-mode note and a *"Patent PDFs available in `patents/`"*
+list, so you can see how it ran and what is here without opening files.
 
 The run's `patent-warhead-scan` artifact includes `activity_<patent>.csv`, the
 cropped `tables_<patent>/*.png`, and (with reconstruct) the activity folded into
