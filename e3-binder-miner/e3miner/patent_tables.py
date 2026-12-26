@@ -88,8 +88,13 @@ _RANGE = re.compile(
 
 
 # a publication number embedded in a filename: 2-letter country + >=5 digits +
-# optional kind code, e.g. WO2026215237A1, US10787443B2, EP1234567B1.
-_PN_IN_NAME = re.compile(r"([A-Z]{2}\d{5,}[A-Z]?\d?)", re.I)
+# optional kind code, e.g. WO2026215237A1, US10787443B2, EP1234567B1. The kind
+# code is a letter followed by 1-2 digits (A1, B2, U1), or a lone trailing letter
+# (A, B) -- but NOT the first letter of a following word, so a document-type token
+# run onto the number by separator-stripping ('WO2025101942-PAMPH-...' ->
+# 'WO2025101942PAMPH...') does not turn into a bogus 'WO2025101942P'.
+_PN_IN_NAME = re.compile(
+    r"([A-Z]{2}\d{5,}(?:[A-Z]\d{1,2}|[A-Z](?![A-Z\d]))?)", re.I)
 
 
 def patent_number_from_filename(name: str) -> str | None:

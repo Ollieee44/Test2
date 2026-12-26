@@ -34,6 +34,10 @@ on:
         description: "Reconstruct & mass-verify the example structures (on by default; slower, installs RDKit + OPSIN). Untick to scan text only."
         type: boolean
         default: true
+      recognise_structures:
+        description: "Also read compound DRAWINGS with the DECIMER recogniser (for examples given only as images). Opt-in: large TensorFlow install + a ~330 MB model (cached after the first run). Needs reconstruct on."
+        type: boolean
+        default: false
       pdf_url:
         description: "Optional: fetch one more PDF from a direct URL (put its patent number in 'patents')."
         required: false
@@ -48,6 +52,11 @@ on:
       - "e3-binder-miner/e3miner/warhead_scan.py"
       - "e3-binder-miner/e3miner/patent_text.py"
       - "e3-binder-miner/e3miner/patent_tables.py"
+      - "e3-binder-miner/e3miner/reconstruct.py"
+      - "e3-binder-miner/e3miner/markush.py"
+      - "e3-binder-miner/e3miner/table_activity.py"
+      - "e3-binder-miner/e3miner/patent_leadmine.py"
+      - "e3-binder-miner/e3miner/structure_ocr.py"
       - ".github/workflows/patent-warhead-scan.yml"
 
 permissions:
@@ -68,8 +77,29 @@ jobs:
     # (push), since that is the "upload a PDF and get everything" path.
     env:
       DO_RECON: ${{ (github.event_name != 'workflow_dispatch' || inputs.reconstruct) && 'true' || 'false' }}
+      # DECIMER drawing-recognition is opt-in on a manual run only (never on an
+      # auto-run), and only meaningful alongside reconstruct.
+      DO_DECIMER: ${{ (github.event_name == 'workflow_dispatch' && inputs.recognise_structures && inputs.reconstruct) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
+
+      # A plain-language banner at the top of the run summary, so whoever uploaded
+      # a PDF can see how the scan is running and what the options would change.
+      - name: Run mode
+        run: |
+          {
+            echo "### How this scan is running"
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "- Started manually via **Run workflow**."
+            else
+              echo "- Auto-started by a change under \`patents/\` (e.g. a PDF upload)."
+            fi
+            echo "- Rebuild & mass-verify structures (**reconstruct**): \`${DO_RECON}\`"
+            echo "- Read compound **drawings** (DECIMER, **recognise_structures**): \`${DO_DECIMER}\`"
+            if [ "$DO_DECIMER" != "true" ]; then
+              echo "- Tip: to read compounds a patent shows only as pictures, use **Run workflow** and tick **recognise_structures** (slower)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/setup-python@v5
         with:
@@ -101,17 +131,27 @@ jobs:
           echo "saved patents/${first}.pdf"
 
       # The scan is text-only (just needs `requests`); --reconstruct adds
-      # RDKit+OPSIN; any PDF in patents/ adds pymupdf (+ tesseract for the OCR
-      # fallback on scanned tables).
+      # RDKit+OPSIN for name->structure, plus the image-OCR stack
+      # (opencv + pytesseract + the tesseract binary) that reads a patent's
+      # potency GRADE tables and Markush variable-group tables from their images
+      # (SureChEMBL serves these as pictures, so this is needed even with no PDF).
+      # Any PDF in patents/ additionally needs pymupdf for its text layer.
       - name: Install
         run: |
           pip install "requests>=2.31"
           if [ "$DO_RECON" = "true" ]; then
-            pip install py2opsin "rdkit>=2023.3"
+            pip install py2opsin "rdkit>=2023.3" \
+              opencv-python-headless pytesseract numpy Pillow
+            sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr || true
           fi
           if ls patents/*.pdf >/dev/null 2>&1; then
             pip install pymupdf pytesseract
             sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr || true
+          fi
+          # Opt-in structure-drawing recogniser (heavy: TensorFlow + a ~330 MB
+          # model, cached by the step below). Everything else runs without it.
+          if [ "$DO_DECIMER" = "true" ]; then
+            pip install decimer
           fi
 
       # Show which uploaded PDFs are available to scan (number <- filename).
@@ -123,6 +163,15 @@ jobs:
             python -m e3miner.patent_scan --pdf-dir patents --list-pdfs || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Persist the ~330 MB DECIMER model across runs (stable key, so the first
+      # opt-in run downloads it and later runs restore it instead).
+      - name: Cache DECIMER model
+        if: ${{ env.DO_DECIMER == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.data/DECIMER-V2
+          key: decimer-model-v2
 
       - name: Restore HTTP cache
         uses: actions/cache@v4

@@ -203,3 +203,60 @@ def example_smiles_from_pdf(pdf_path, limit: int | None = None) -> dict:
             out[ex] = smi
     log.info("image OCR recognised %d structure(s)", len(out))
     return out
+
+
+def read_image_smiles(image_bytes: bytes) -> str | None:
+    """Recognise a single-molecule structure DRAWING (PNG/TIF/... bytes) to a
+    canonical SMILES with DECIMER. Returns None when the recogniser is unavailable or
+    recognition fails. ALWAYS mass-gate the result before trusting it -- recognisers
+    do err, and a wrong-but-plausible SMILES is worse than none."""
+    if not recognizer_available():
+        return None
+    import io
+    import os
+    import tempfile
+    try:
+        from PIL import Image
+        img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    except Exception as e:                   # noqa: BLE001
+        log.debug("image decode failed: %s", e)
+        return None
+    from DECIMER import predict_SMILES
+    fd, tmp = tempfile.mkstemp(prefix="e3ocr_", suffix=".png")
+    try:
+        os.close(fd)
+        img.save(tmp, "PNG")
+        raw = predict_SMILES(tmp)
+    except Exception as e:                   # noqa: BLE001
+        log.debug("DECIMER failed: %s", e)
+        return None
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+    return _canonical(raw) or None
+
+
+def smiles_from_image(image_bytes: bytes, obs_mh: float | None = None,
+                      tol: float = 0.6) -> dict:
+    """Recognise a drawing and mass-gate it. Returns ``{"smiles", "calc_mh",
+    "verified", "recogniser"}`` -- ``smiles`` None on failure; ``verified`` True only
+    when a reported mass is supplied and the recognised structure's [M+H]+ matches
+    within ``tol``."""
+    smi = read_image_smiles(image_bytes)
+    out = {"smiles": smi, "calc_mh": None, "verified": False, "recogniser": "decimer"}
+    if not smi:
+        return out
+    try:
+        from . import reconstruct as _rc
+        from rdkit import Chem
+        from rdkit.Chem import rdMolDescriptors
+        m = Chem.MolFromSmiles(smi)
+        if m is not None:
+            out["calc_mh"] = round(rdMolDescriptors.CalcExactMolWt(m) + _rc.PROTON, 3)
+        if obs_mh is not None and m is not None:
+            out["verified"] = abs(out["calc_mh"] - obs_mh) <= tol
+    except Exception:                        # noqa: BLE001
+        pass
+    return out

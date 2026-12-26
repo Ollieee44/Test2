@@ -41,6 +41,19 @@ _P = re.compile(r'<p\b[^>]*>(.*?)</p>', flags=re.S)
 _EX_HEAD = re.compile(r'(?i)^example\s+\d+\s*$')
 # reported [M+H]+ mass: tolerate [M+H]/[M+l]/[M+1], optional spaces, no-space MS
 _MSRE = re.compile(r'MS\s*\([^)]*m/z[^)]*\)\s*:?\s*([\d]+\.?[\d]*)\s*\[M\s*\+\s*(?:H|l|1)\]')
+# the other common LC-MS layout: 'calc. for <formula> [M+H]+: m/z = <calc>;
+# Found: <obs>' -- here the observed mass follows 'Found:' AFTER the [M+H] token.
+_FOUND_MS = re.compile(
+    r'\[M\s*\+\s*(?:H|l|1)\]\s*\+?\s*:?\s*m/z\s*=\s*[\d.]+\s*;?\s*'
+    r'Found:\s*(\d+(?:\.\d+)?)', re.I)
+# an 'Example N.' / 'Example N:' header that carries the compound NAME inline, as
+# opposed to a standalone 'Example N' paragraph whose name is the NEXT paragraph.
+_EX_INLINE = re.compile(r'(?is)\bExample\s+(\d+)\s*[.:]\s+(.+)')
+# where an inline name ends and synthesis prose / a paragraph marker begins
+_NAME_STOP = re.compile(
+    r'\[\d{3,4}\]|<img|\bTo a (?:solution|stirred|mixture)|'
+    r'\bA (?:solution|mixture|suspension)\b|\bStep\s+\d|\bSynthesi|'
+    r'\bThe title|\bPrepared\b|\bScheme\b|\bGeneral procedure', re.I)
 
 # biological activity in the body text: a metric, an optional relation, a value
 # and a unit. Degrader patents often render the potency TABLE as an image, which
@@ -87,15 +100,28 @@ def _clean_tags(s: str) -> str:
 
 
 def example_records(text: str) -> list[dict]:
-    """Parse a patent's SureChEMBL-style ``<p>`` text into EXAMPLE records:
-    ``{"example", "name", "mh"}`` where ``name`` is the (still obfuscated) title
-    name paragraph and ``mh`` is the last reported [M+H]+ in the block (or None).
-    Returns [] when the text carries no ``<p>`` paragraphs (e.g. a plain-text
-    fallback source), since reconstruction relies on that structure."""
+    """Parse a patent's full text into EXAMPLE records ``{"example", "name", "mh",
+    "activity"}`` where ``name`` is the (possibly obfuscated) compound name and
+    ``mh`` is the last reported final-product [M+H]+ in the block (or None).
+
+    Two document layouts are handled, chosen automatically:
+
+    * **paragraph layout** -- ``<p>...</p>`` paragraphs with a standalone
+      ``Example N`` header whose name is the NEXT paragraph (e.g. WO2026215237A1).
+    * **inline layout** -- no ``<p>`` structure; paragraphs delimited by ``[NNNN]``
+      markers and the name written inline as ``Example N. <name>`` (e.g.
+      WO2025101942A1). Segmented on the ``Example N.`` boundaries.
+
+    Returns [] only when neither layout yields a single example."""
     paras = [_clean_tags(p) for p in _P.findall(text)]
-    if not paras:
-        return []
-    heads = [i for i, p in enumerate(paras) if _EX_HEAD.match(p)]
+    heads = [i for i, p in enumerate(paras) if _EX_HEAD.match(p)] if paras else []
+    if heads:
+        return _dedupe_records(_records_from_paras(paras, heads))
+    return _dedupe_records(_records_inline(_clean_tags(text)))
+
+
+def _records_from_paras(paras: list[str], heads: list[int]) -> list[dict]:
+    """Paragraph layout: name is the paragraph after each standalone ``Example N``."""
     recs = []
     for k, idx in enumerate(heads):
         end = heads[k + 1] if k + 1 < len(heads) else len(paras)
@@ -106,10 +132,39 @@ def example_records(text: str) -> list[dict]:
         recs.append({"example": paras[idx], "name": name,
                      "mh": masses[-1] if masses else None,
                      "activity": extract_activity(block)})
-    # the same EXAMPLE number can head two blocks: the compound definition and a
-    # later characterisation re-run (whose "name" paragraph is an MS/NMR line, not
-    # a structure). Keep, per number, the record whose name looks most like a
-    # chemical name (longest after trimming), and preserve first-seen order.
+    return recs
+
+
+def _records_inline(flat: str) -> list[dict]:
+    """Inline layout: split the tag-stripped text on ``Example N.`` boundaries; the
+    name runs from the header to the first synthesis / paragraph-marker cue, and the
+    final-product mass is the LAST ``Found:`` reading in the block (earlier ones are
+    step intermediates). Accepts both the ``Found:`` and ``MS (.. m/z ..) [M+H]``
+    mass layouts."""
+    recs = []
+    for seg in re.split(r'(?i)(?=\bExample\s+\d+\s*[.:]\s)', flat):
+        m = _EX_INLINE.match(seg)
+        if not m:
+            continue
+        num, rest = m.group(1), m.group(2)
+        stop = _NAME_STOP.search(rest)
+        name = (rest[:stop.start()] if stop else rest).strip().rstrip('.').strip()
+        if len(name) < 12 or not re.search(r'[a-z]', name):
+            continue
+        masses = [float(x) for x in _FOUND_MS.findall(seg)]
+        if not masses:
+            masses = [float(x.group(1)) for x in _MSRE.finditer(seg)]
+        recs.append({"example": f"Example {num}", "name": name,
+                     "mh": masses[-1] if masses else None,
+                     "activity": extract_activity(seg)})
+    return recs
+
+
+def _dedupe_records(recs: list[dict]) -> list[dict]:
+    """The same EXAMPLE number can head two blocks: the compound definition and a
+    later characterisation re-run (whose "name" is an MS/NMR line, not a structure).
+    Keep, per number, the record whose name looks most like a chemical name (longest
+    after trimming), preserving first-seen order."""
     best: dict[str, dict] = {}
     for r in recs:
         m = re.search(r"(\d+)", r["example"])
@@ -117,8 +172,7 @@ def example_records(text: str) -> list[dict]:
         cur = best.get(key)
         if cur is None or len(r["name"].strip()) > len(cur["name"].strip()):
             best[key] = r
-    seen = set()
-    out = []
+    seen, out = set(), []
     for r in recs:
         m = re.search(r"(\d+)", r["example"])
         key = m.group(1) if m else r["example"]
@@ -401,7 +455,8 @@ def _example_number(label: str) -> int | None:
 
 def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None,
                        pdf_names: dict | None = None,
-                       image_smiles: dict | None = None) -> dict:
+                       image_smiles: dict | None = None,
+                       leadmine: dict | None = None) -> dict:
     """Reconstruct the EXAMPLE structures in ``text``. Returns a summary dict:
 
       available       whether OPSIN+RDKit were usable (else reason is set)
@@ -467,9 +522,9 @@ def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None
         return {"smi": smi or "", "cleaned": cleaned, "stereo": bool(smi) and stereo,
                 "verified": verified, "calc": calc, "score": score}
 
-    def _try_smiles(smi, mh):
-        """A candidate from an already-drawn structure (image OCR): no OPSIN, just
-        sanitise and apply the same mass gate."""
+    def _try_smiles(smi, mh, label="(image OCR)"):
+        """A candidate from an already-resolved structure (image OCR or a SureChEMBL
+        LeadMine resolution): no OPSIN, just sanitise and apply the same mass gate."""
         from rdkit import Chem
         m = Chem.MolFromSmiles(smi or "")
         if m is None:
@@ -479,7 +534,7 @@ def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None
         verified, calc = (False, None)
         if mh is not None:
             verified, calc = mass_check(mh, canon)
-        return {"smi": canon, "cleaned": "(image OCR)", "stereo": False,
+        return {"smi": canon, "cleaned": label, "stereo": False,
                 "verified": verified, "calc": calc, "score": 2 if verified else 1}
 
     for n in order:
@@ -500,6 +555,16 @@ def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None
             alt = _try_smiles(image_smiles[n], mh)
             if best is None or alt["score"] > best["score"]:
                 best, src = alt, "image-ocr"
+        # fourth source: SureChEMBL's own LeadMine resolution of the EXAMPLE name,
+        # looked up by name (it carries no example numbering). Pre-resolved SMILES,
+        # still mass-gated like every other source.
+        if (best is None or best["score"] < 2) and leadmine and sc and sc.get("name"):
+            from . import patent_leadmine as _lm
+            lmsmi = _lm.smiles_for_name(leadmine, sc["name"])
+            if lmsmi:
+                alt = _try_smiles(lmsmi, mh, "(leadmine)")
+                if best is None or alt["score"] > best["score"]:
+                    best, src = alt, "leadmine"
         if best is None:
             best, src = {"smi": "", "cleaned": "", "stereo": False,
                          "verified": False, "calc": None, "score": 0}, ""

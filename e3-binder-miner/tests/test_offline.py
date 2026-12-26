@@ -1508,8 +1508,329 @@ def test_patent_tables_text_functions():
     assert pt.activity_label({"IC50": "7 nM", "Ki": "2.1 nM"}) == "IC50=7 nM; Ki=2.1 nM"
     assert pt.activity_label({"pDC50": "8.3", "pDmax": "7.9"}) == "pDC50=8.3; pDmax=7.9"
 
-    # SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
-    # grades, with the = separator optional, and legend units folded to nM.
+
+def test_patent_number_from_filename():
+    """A publication number is read from a PDF filename tolerating prefixes and
+    suffixes, and the optional kind code never swallows the first letter of a
+    following document-type word (e.g. the 'P' of a 'PAMPH' pamphlet token that
+    separator-stripping runs onto the number)."""
+    from e3miner import patent_tables as pt
+    f = pt.patent_number_from_filename
+    # the regression: 'WO2025101942-PAMPH-...' must NOT become 'WO2025101942P'
+    assert f("WO2025101942-PAMPH-20250515-8682.pdf") == "WO2025101942"
+    assert f("WO2025101942-A1-PAMPH.pdf") == "WO2025101942A1"
+    # genuine kind codes and prefixes/suffixes still parse
+    assert f("WO2026215237A1.pdf") == "WO2026215237A1"
+    assert f("7ffb-WO2026215237A1_almirall.pdf") == "WO2026215237A1"
+    assert f("US10787443B2.pdf") == "US10787443B2"
+    assert f("US 10787443 B2.pdf") == "US10787443B2"      # spaced number
+    assert f("EP1234567B1.pdf") == "EP1234567B1"
+    assert f("WO2025101942.pdf") == "WO2025101942"         # no kind code
+    assert f("notapatent.pdf") is None
+
+
+def test_example_records_inline_layout():
+    """A patent whose text has no <p> paragraphs -- delimited by [NNNN] markers with
+    the name written inline as 'Example N. <name>' and an 'LC-MS calc. .. Found:'
+    mass (e.g. WO2025101942A1) -- is segmented on the Example boundaries, the name
+    cut at the first synthesis cue, and the final-product Found: mass taken."""
+    from e3miner import reconstruct as rc
+    text = (
+        "General methods follow. Example 1. N-(4-methylphenyl)benzenesulfonamide "
+        "<img id='x'/> [0313] To a solution of foo (1 g) was added bar. "
+        "LC-MS calc. for C13H13NO2S [M+H]<sup>+</sup>: m/z = 248.1; Found: 248.0. "
+        "[0314] Example 2. 4-chloro-N-phenylbenzamide [0315] A mixture of baz. "
+        "LC-MS calc. for C13H10ClNO [M+H]+: m/z = 232.0; Found: 232.1."
+    )
+    recs = rc.example_records(text)
+    assert len(recs) == 2
+    assert recs[0]["example"] == "Example 1"
+    assert recs[0]["name"] == "N-(4-methylphenyl)benzenesulfonamide"
+    assert recs[0]["mh"] == 248.0                          # the Found: value, not calc
+    assert recs[1]["name"] == "4-chloro-N-phenylbenzamide"
+    assert recs[1]["mh"] == 232.1
+    # the paragraph layout (standalone 'Example N' then a name paragraph) still works
+    para = ("<p>Example 1</p><p>N-phenylacetamide</p>"
+            "<p>MS (ESI m/z): 136.1 [M+H]+</p><p>Example 2</p><p>aniline</p>")
+    pr = rc.example_records(para)
+    assert [r["example"] for r in pr] == ["Example 1", "Example 2"]
+    assert pr[0]["name"] == "N-phenylacetamide" and pr[0]["mh"] == 136.1
+
+
+def test_patent_leadmine_source():
+    """fetch_structures parses SureChEMBL LeadMine 'Mol' entities into a
+    name->SMILES map (de-duplicated, skipping unresolved/non-chemical entities),
+    and smiles_for_name tolerates long-name truncation via a prefix match."""
+    from e3miner import patent_leadmine as pl
+
+    def http_with(entities):
+        return type("H", (), {"json": lambda self, url: {"entities": entities}})()
+
+    r = pl.fetch_structures(http_with([
+        {"entityType": "Mol", "resolvedForm": "CCO", "entityText": "ethanol"},
+        {"entityType": "Mol", "resolvedForm": "c1ccccc1", "entityText": "benzene"},
+        {"entityType": "Mol", "resolvedForm": "None", "entityText": "unresolved"},
+        {"entityType": "GeneOrProtein", "resolvedForm": "x", "entityText": "KAT6"},
+        {"entityType": "Mol", "resolvedForm": "CCO", "entityText": "ethanol"},   # dup
+    ]), "WO-1-A1")
+    assert r["available"] and r["count"] == 2              # CCO, c1ccccc1 distinct
+    assert pl.smiles_for_name(r, "Ethanol") == "CCO"       # case/space-insensitive
+    assert pl.smiles_for_name(r, "nonexistent") is None
+    long = ("N-(4-((1H-Pyrazol-1-yl)methyl)-2,3-dihydrobenzofuro[7,6-d]"
+            "isoxazol-8-yl)benzenesulfonamide")
+    r2 = pl.fetch_structures(http_with([
+        {"entityType": "Mol", "resolvedForm": "C1=CC=CC=C1", "entityText": long}]), "u")
+    assert pl.smiles_for_name(r2, long + " 3-bromo") == "C1=CC=CC=C1"   # prefix match
+
+    class Boom:
+        def json(self, url):
+            raise RuntimeError("HTTP 500")
+    bad = pl.fetch_structures(Boom(), "WO-1-A1")
+    assert bad["available"] is False and bad["by_name"] == {}
+
+
+def test_parse_prose_legend():
+    """The prose grade legend ('In Table 3, column DC50, an "A" denotes DC50 < 10
+    nM; ...') parses per-metric, with HTML entities/sub-tags decoded so '&lt;'
+    becomes '<' instead of truncating at its ';'."""
+    from e3miner import table_activity as ta
+    text = (
+        'In Table 3, column DC<sub>50</sub>, an "A" denotes DC<sub>50</sub> &lt; 10 nM; '
+        'a "B" denotes 10 nM &le; DC<sub>50</sub> &lt; 100 nM; '
+        'a "C" denotes 100 nM &le; DC<sub>50</sub> &lt; 1000 nM; '
+        'D represents that a DC<sub>50</sub> was not calculated due to screening parameters. '
+        'In Table 3, column D<sub>max</sub>, an "A" denotes D<sub>max</sub> &gt; 75%; '
+        'a "B" denotes 50% &lt; D<sub>max</sub> &le; 75%; '
+        'D represents that a D<sub>max</sub> &le; 25%.')
+    leg = ta.parse_prose_legend(text)
+    assert set(leg) == {"DC50", "Dmax"}                 # no bogus bare 'DC' metric
+    assert leg["DC50"]["A"] == "DC50 < 10 nM"
+    assert leg["DC50"]["B"] == "10 nM ≤ DC50 < 100 nM"
+    assert leg["DC50"]["D"] == "DC50 was not calculated"   # 'that a'/'due to' stripped
+    assert leg["Dmax"]["A"] == "Dmax > 75%"
+    assert ta.describe_grade(leg, "DC50", "A") == "A (DC50 < 10 nM)"
+    assert ta.describe_grade(leg, "DC50", "Z") == "Z"   # unknown grade -> bare
+    assert ta.parse_prose_legend("no legend here") == {}
+
+
+def test_table_activity_assign_and_merge():
+    """Example numbers are inferred from row position, trusting an offset only when
+    >=2 read numbers agree with it; grades then merge onto reconstructed rows with an
+    image-ocr flag."""
+    from e3miner import table_activity as ta
+    rows = [{"col0": "", "cols": ["A", "A"]}, {"col0": "2", "cols": ["B", "C"]},
+            {"col0": "", "cols": ["A", "B"]}, {"col0": "4", "cols": ["C", "D"]}]
+    assert ta._assign_examples(rows) == [1, 2, 3, 4]    # anchors 2@1,4@3 -> offset 1
+    assert ta._assign_examples([{"col0": "", "cols": ["A"]}]) == [None]   # no anchor
+    img_act = {"legend": {"DC50": {"A": "DC50 < 10 nM"}},
+               "by_example": {1: {"DC50": "A"}}}
+    results = [{"example": "Example 1"}, {"example": "Example 2"}]
+    assert ta.merge_onto_results(results, img_act) == 1
+    assert results[0]["image_activity"] == {"DC50": "A"}
+    assert results[0]["image_activity_str"] == "A (DC50 < 10 nM)"
+    assert results[0]["image_activity_source"] == "image-ocr"
+    assert "image_activity" not in results[1]
+
+
+def test_table_activity_ocr_grid():
+    """The grid OCR runs end-to-end on a clean synthetic bordered table and returns
+    well-formed rows (first column numeric-or-blank, value cells a single A-E letter
+    or blank). Gated on the optional image deps; exact recognition is not asserted
+    (OCR is best-effort), only that the pipeline produces structured output."""
+    import io
+    import re
+    from e3miner import table_activity as ta
+    if not ta._deps():
+        return
+    from PIL import Image, ImageDraw, ImageFont
+    data = [("Ex", "DC50", "Dmax"), ("1", "A", "A"), ("2", "B", "C"),
+            ("3", "D", "B"), ("4", "A", "C")]
+    cols, rh, W = [0, 200, 400, 600], 64, 600
+    H = rh * len(data)
+    img = Image.new("L", (W, H), 255)
+    dr = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 34)
+    except Exception:
+        font = ImageFont.load_default()
+    for i in range(len(data) + 1):
+        dr.line([(0, i * rh), (W, i * rh)], fill=0, width=3)
+    for x in cols:
+        dr.line([(x, 0), (x, H)], fill=0, width=3)
+    for ri, row in enumerate(data):
+        for ci, t in enumerate(row):
+            dr.text((cols[ci] + 80, ri * rh + 14), t, fill=0, font=font)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    rows = ta.ocr_grade_table(buf.getvalue(), n_value_cols=2)
+    assert len(rows) >= 4                               # header + 4 data rows
+    for r in rows:
+        assert re.fullmatch(r"\d*", r["col0"]) is not None
+        for c in r["cols"]:
+            assert c == "" or (len(c) == 1 and c in "ABCDE")
+
+
+def test_markush_find_tables_and_merge():
+    """'Table N. Examples X - Y' structure tables are located with their image, and
+    merge_roster adds the image-only examples as mass-only rows (structure pending)
+    while backfilling a missing mass on an example already reconstructed."""
+    from e3miner import markush
+    text = ('intro Table 1. Examples 2 - 5 <img id="z" '
+            'src="/api/assets/attachment/1/imgf086.tif"/> caption '
+            'Table 3. HiBiT KAT6A Degradation <img src="/api/assets/attachment/2/imgf098.tif"/>')
+    tabs = markush.find_markush_tables(text)
+    assert len(tabs) == 1                              # the grade table is not Markush
+    assert tabs[0]["num"] == 1 and tabs[0]["examples"] == [2, 3, 4, 5]
+    assert tabs[0]["src"] == "/api/assets/attachment/1/imgf086.tif"
+
+    results = [{"example": "Example 1", "obs_mh": 846.2, "smiles": "CCO"},
+               {"example": "Example 6", "obs_mh": None, "smiles": "CC"}]
+    roster = {2: {"obs_mh": 832.4, "table": 1, "source": "markush-image"},
+              6: {"obs_mh": 860.4, "table": 1, "source": "markush-image"}}
+    assert markush.merge_roster(results, roster) == 1   # only #2 is new (#6 present)
+    assert results[1]["obs_mh"] == 860.4                # backfilled onto existing #6
+    new = next(r for r in results if r["example"] == "Example 2")
+    assert new["smiles"] == "" and new["obs_mh"] == 832.4
+    assert new["source"] == "markush-image" and "Table 1" in new["note"]
+
+
+def test_markush_smiles_engine():
+    """SMILES-level generic-core engine: molzip assembly, core/variable decomposition
+    round-trip, and mass-gated enumeration over fragment SMILES -- the path used when
+    the shared core comes from a structure recogniser, not a name. Needs RDKit."""
+    from e3miner import markush, reconstruct as rc
+    if not rc.rdkit_available():
+        return
+    from rdkit import Chem
+    from rdkit.Chem import rdMolDescriptors
+
+    def canon(s):
+        return Chem.MolToSmiles(Chem.MolFromSmiles(s))
+
+    def mh(s):
+        m = Chem.MolFromSmiles(s)
+        return round(rdMolDescriptors.CalcExactMolWt(m) + rc.PROTON, 3)
+
+    # assemble a monovalent R-group onto a connected core
+    assert canon(markush.assemble_smiles("[*:1]c1ccccc1", "[*:1]C")) == canon("Cc1ccccc1")
+    # decompose then recompose must round-trip
+    core, var = markush.core_from_reference("Cc1ccccc1", "[CH3]")
+    assert core and var
+    assert canon(markush.assemble_smiles(core, var)) == canon("Cc1ccccc1")
+    # mass-gated enumeration assigns the right fragment per row
+    lib = [{"name": "Cl", "frag": "[*:1]Cl"}, {"name": "Br", "frag": "[*:1]Br"}]
+    rows = {1: mh("Clc1ccccc1"), 2: mh("Brc1ccccc1")}
+    res = markush.enumerate_smiles("[*:1]c1ccccc1", rows, lib)
+    assert res[1]["label"] == "Cl" and res[1]["confidence"] == "mass-verified"
+    assert res[2]["label"] == "Br" and res[2]["confidence"] == "mass-verified"
+
+
+def test_structure_ocr_decimer_massgated():
+    """When the DECIMER recogniser is installed, smiles_from_image reads a structure
+    drawing and mass-gates it. Gated on the recogniser (skips in CI where it is not
+    installed); loads TensorFlow, so it is the heavy path."""
+    from e3miner import structure_ocr as so
+    if not so.recognizer_available():
+        return
+    import io
+    from rdkit import Chem
+    from rdkit.Chem import Draw, rdMolDescriptors
+    smi = "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1"      # small isoindolinone-glutarimide
+    m = Chem.MolFromSmiles(smi)
+    mh = round(rdMolDescriptors.CalcExactMolWt(m) + 1.00728, 3)
+    buf = io.BytesIO()
+    Draw.MolToImage(m, size=(500, 400)).save(buf, "PNG")
+    r = so.smiles_from_image(buf.getvalue(), obs_mh=mh, tol=0.6)
+    # test OUR wrapper, not DECIMER's accuracy: recognition ran, mass was computed,
+    # and the verified flag is consistent with the wrapper's own mass comparison.
+    assert r["smiles"] and Chem.MolFromSmiles(r["smiles"]) is not None
+    assert isinstance(r["calc_mh"], float)
+    assert r["verified"] == (abs(r["calc_mh"] - mh) <= 0.6)
+
+
+def test_markush_variable_label_detector():
+    """The variable-group column is recognised whatever the patent calls it
+    (R / R1 / R' / Ra / Y1 / Y2 / Z / Q / Ar), and index/mass headers are not."""
+    from e3miner import markush
+    for lab in ("Y1", "Y\u00b9", "R", "R1", "R\u00b2", "Ra", "R'", "Z", "Q", "Ar"):
+        assert markush.looks_like_variable_label(lab), lab
+    for lab in ("Ex.", "Example", "No.", "LCMS [M+H]+", "[M+H]+", "Cpd", "Structure"):
+        assert not markush.looks_like_variable_label(lab), lab
+
+
+def test_markush_reconstruct_series_nomenclature():
+    """The reconstruction engine fills named scaffold slots and mass-confirms, and is
+    independent of the slot's label: relabelling Y1 -> R1 yields identical structures.
+    Blind enumeration refuses to pick between same-mass isomers. Gated on OPSIN+RDKit."""
+    from e3miner import markush
+    from e3miner import reconstruct as rc
+    if not (rc.opsin_available() and rc.rdkit_available()):
+        return
+    ser = markush.SERIES["WO2025101942A1"]
+    masses = {2: 832.4, 3: 874.3, 4: 846.4, 5: 820.3}
+    res = markush.reconstruct_series(ser, masses)
+    assert set(res) == {2, 3, 4, 5}
+    assert all(res[ex]["confidence"] == "mass-verified" for ex in res)
+    assert all(res[ex]["smiles"] for ex in res)
+
+    # same engine, slot relabelled Y1 -> R1: structures must be identical
+    ser2 = dict(ser)
+    ser2["template"] = ser["template"].replace("{Y1}", "{R1}")
+    ser2["assignments"] = {ex: {"R1": v["Y1"]} for ex, v in ser["assignments"].items()}
+    res2 = markush.reconstruct_series(ser2, masses)
+    assert {ex: res2[ex]["smiles"] for ex in res2} == {ex: res[ex]["smiles"] for ex in res}
+
+    # mass-blind discovery must flag the same-formula isomer ties, not guess
+    disc = markush.enumerate_markush(ser["template"], ser["fixed"], masses)
+    assert disc[2]["confidence"] == "ambiguous" and len(disc[2]["candidates"]) > 1
+    assert disc[5]["confidence"] == "ambiguous"
+    assert disc[3]["confidence"] == "mass-verified"      # C9 linker is unique at its mass
+
+
+def test_markush_extract_roster_ocr():
+    """extract_roster OCRs the example-number and [M+H] columns of a Markush table
+    image; example numbers fall back to the caption range when a cell is unread.
+    Gated on the optional image deps."""
+    import io
+    import types
+    from e3miner import markush
+    if not markush._deps():
+        return
+    from PIL import Image, ImageDraw, ImageFont
+    rows = [("Ex", "Y1", "[M+H]"), ("2", "", "832.4"), ("3", "", "874.3")]
+    cols, rh, W = [0, 150, 500, 760], 72, 760
+    H = rh * len(rows)
+    img = Image.new("L", (W, H), 255)
+    dr = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 34)
+    except Exception:
+        font = ImageFont.load_default()
+    for i in range(len(rows) + 1):
+        dr.line([(0, i * rh), (W, i * rh)], fill=0, width=3)
+    for x in cols:
+        dr.line([(x, 0), (x, H)], fill=0, width=3)
+    for ri, row in enumerate(rows):
+        for ci, t in enumerate(row):
+            dr.text((cols[ci] + 30, ri * rh + 16), t, fill=0, font=font)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    png = buf.getvalue()
+    text = 'Table 1. Examples 2 - 3 <img src="/api/assets/attachment/9/imgf.tif"/>'
+    http = types.SimpleNamespace(s=types.SimpleNamespace(
+        get=lambda url, timeout=0: types.SimpleNamespace(content=png)))
+    roster = markush.extract_roster(http, text)
+    assert set(roster) == {2, 3}                       # via OCR or caption fallback
+    for n in (2, 3):
+        assert roster[n]["source"] == "markush-image" and roster[n]["table"] == 1
+        mh = roster[n]["obs_mh"]
+        assert mh is None or 800 < mh < 900            # best-effort mass OCR
+
+
+def test_patent_tables_symbol_buckets():
+    """SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
+    grades, with the = separator optional, and legend units folded to nM."""
+    from e3miner import patent_tables as pt
     for tok in ("+", "++", "+++", "+/-", "\u00b1"):
         assert pt._is_grade(tok), tok
     assert pt._norm_grade("\u00b1") == "+/-" and pt._norm_grade("++") == "++"

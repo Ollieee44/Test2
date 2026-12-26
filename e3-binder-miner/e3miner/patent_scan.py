@@ -216,8 +216,20 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
                     image_smiles = structure_ocr.example_smiles_from_pdf(pdf)
                 except Exception as e:                  # noqa: BLE001
                     log.warning("image OCR failed for %s: %s", patent_number, e)
+            # fourth source: SureChEMBL's own LeadMine structure resolution for the
+            # named EXAMPLE compounds (pre-resolved SMILES; still mass-gated).
+            leadmine = None
+            try:
+                from . import patent_leadmine
+                leadmine = patent_leadmine.fetch_structures(
+                    http, meta.get("ucid") or ucid(patent_number))
+                if not leadmine.get("available"):
+                    leadmine = None
+            except Exception as e:                          # noqa: BLE001
+                log.warning("leadmine fetch failed for %s: %s", patent_number, e)
             out["reconstruction"] = _recon.reconstruct_patent(
-                text, pdf_names=pdf_names, image_smiles=image_smiles)
+                text, pdf_names=pdf_names, image_smiles=image_smiles,
+                leadmine=leadmine)
             if chembl:
                 # link each reconstructed structure to measured ChEMBL bioactivity
                 # by InChIKey. Best-effort: never fails the reconstruction.
@@ -249,6 +261,55 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
             out["tables"] = {"available": False,
                              "reason": f"{type(e).__name__}: {e}"[:200],
                              "rows": [], "by_example": {}, "images": []}
+    if reconstruct:
+        # Markush roster: examples defined only inside a structure-table image
+        # ("Table N. Examples X - Y"), which the name feed and LeadMine never see.
+        # OCR their example-number + [M+H] columns so every example is accounted for
+        # (structure pending a recogniser). Added BEFORE the activity merge so these
+        # rows also pick up their grades.
+        try:
+            from . import markush
+            roster = markush.extract_roster(http, text)
+            rc = out.get("reconstruction")
+            if roster and rc is not None and rc.get("results") is not None:
+                out["markush_roster"] = roster
+                rc["markush_added"] = markush.merge_roster(rc["results"], roster)
+                rc["total"] = len(rc["results"])
+                # reconstruct the image-only structures by mass-gated enumeration
+                # against this patent's scaffold (when one is registered in SERIES).
+                ser = (markush.SERIES.get(patent_number)
+                       or markush.SERIES.get((meta.get("ucid") or "")))
+                if ser:
+                    masses = {ex: info.get("obs_mh") for ex, info in roster.items()}
+                    # authoritative: recorded Y1 identity, mass-confirmed; fall back to
+                    # ambiguity-aware mass enumeration for examples not yet recorded.
+                    assigned = markush.reconstruct_series(ser, masses)
+                    disc = markush.enumerate_markush(
+                        ser["template"], ser.get("fixed", {}),
+                        {ex: m for ex, m in masses.items() if ex not in assigned})
+                    assigned.update({ex: a for ex, a in disc.items() if a.get("smiles")})
+                    rc["markush_recovered"] = markush.apply_assignments(
+                        rc["results"], assigned)
+                    # refresh the parsed/verified counts now that rows gained structures
+                    rc["parsed"] = sum(1 for r in rc["results"] if r.get("smiles"))
+                    rc["mass_verified"] = sum(1 for r in rc["results"] if r.get("verified"))
+        except Exception as e:                          # noqa: BLE001
+            log.warning("markush roster failed for %s: %s", patent_number, e)
+    if reconstruct:
+        # image-table activity: patents that print the potency table as an IMAGE
+        # with only the grade legend as prose (e.g. WO2025101942A1). Best-effort OCR
+        # of the grid, flagged image-ocr; never fails the base scan.
+        try:
+            from . import table_activity
+            img_act = table_activity.activity_from_images(http, text)
+            if img_act.get("available"):
+                out["image_activity"] = img_act
+                rc = out.get("reconstruction")
+                if rc and rc.get("results"):
+                    rc["with_image_activity"] = table_activity.merge_onto_results(
+                        rc["results"], img_act)
+        except Exception as e:                          # noqa: BLE001
+            log.warning("image-table activity failed for %s: %s", patent_number, e)
     return out
 
 
