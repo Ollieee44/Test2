@@ -1508,6 +1508,26 @@ def test_patent_tables_text_functions():
     assert pt.activity_label({"IC50": "7 nM", "Ki": "2.1 nM"}) == "IC50=7 nM; Ki=2.1 nM"
     assert pt.activity_label({"pDC50": "8.3", "pDmax": "7.9"}) == "pDC50=8.3; pDmax=7.9"
 
+
+def test_patent_number_from_filename():
+    """A publication number is read from a PDF filename tolerating prefixes and
+    suffixes, and the optional kind code never swallows the first letter of a
+    following document-type word (e.g. the 'P' of a 'PAMPH' pamphlet token that
+    separator-stripping runs onto the number)."""
+    from e3miner import patent_tables as pt
+    f = pt.patent_number_from_filename
+    # the regression: 'WO2025101942-PAMPH-...' must NOT become 'WO2025101942P'
+    assert f("WO2025101942-PAMPH-20250515-8682.pdf") == "WO2025101942"
+    assert f("WO2025101942-A1-PAMPH.pdf") == "WO2025101942A1"
+    # genuine kind codes and prefixes/suffixes still parse
+    assert f("WO2026215237A1.pdf") == "WO2026215237A1"
+    assert f("7ffb-WO2026215237A1_almirall.pdf") == "WO2026215237A1"
+    assert f("US10787443B2.pdf") == "US10787443B2"
+    assert f("US 10787443 B2.pdf") == "US10787443B2"      # spaced number
+    assert f("EP1234567B1.pdf") == "EP1234567B1"
+    assert f("WO2025101942.pdf") == "WO2025101942"         # no kind code
+    assert f("notapatent.pdf") is None
+
     # SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
     # grades, with the = separator optional, and legend units folded to nM.
     for tok in ("+", "++", "+++", "+/-", "\u00b1"):
