@@ -275,6 +275,24 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
                 out["markush_roster"] = roster
                 rc["markush_added"] = markush.merge_roster(rc["results"], roster)
                 rc["total"] = len(rc["results"])
+                # reconstruct the image-only structures by mass-gated enumeration
+                # against this patent's scaffold (when one is registered in SERIES).
+                ser = (markush.SERIES.get(patent_number)
+                       or markush.SERIES.get((meta.get("ucid") or "")))
+                if ser:
+                    masses = {ex: info.get("obs_mh") for ex, info in roster.items()}
+                    # authoritative: recorded Y1 identity, mass-confirmed; fall back to
+                    # ambiguity-aware mass enumeration for examples not yet recorded.
+                    assigned = markush.reconstruct_series(ser, masses)
+                    disc = markush.enumerate_markush(
+                        ser["template"], ser.get("fixed", {}),
+                        {ex: m for ex, m in masses.items() if ex not in assigned})
+                    assigned.update({ex: a for ex, a in disc.items() if a.get("smiles")})
+                    rc["markush_recovered"] = markush.apply_assignments(
+                        rc["results"], assigned)
+                    # refresh the parsed/verified counts now that rows gained structures
+                    rc["parsed"] = sum(1 for r in rc["results"] if r.get("smiles"))
+                    rc["mass_verified"] = sum(1 for r in rc["results"] if r.get("verified"))
         except Exception as e:                          # noqa: BLE001
             log.warning("markush roster failed for %s: %s", patent_number, e)
     if reconstruct:

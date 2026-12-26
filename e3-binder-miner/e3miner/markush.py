@@ -15,15 +15,22 @@ This module recovers what is recoverable WITHOUT a structure-image recogniser:
     so every example is at least ACCOUNTED FOR with its reported mass, flagged
     ``source="markush-image"`` with the structure pending.
 
-When a structure-image recogniser (DECIMER, via :mod:`structure_ocr`) IS installed,
-:func:`recognise_rgroups` additionally crops each row's variable-group drawing and
-reads it to a SMILES fragment; full-molecule enumeration against the shared core is
-left to the caller and still mass-gated. Absent the recogniser, the roster (example
-+ mass) is still produced, so the compound count is complete even when 4 of them
-carry a mass but no structure yet.
+And it RECONSTRUCTS the structures without any image recogniser, by mass-gated
+enumeration (:func:`enumerate_markush`): a degrader whose examples vary only one
+diamine shares a scaffold with a fully-named reference example, so for each row we
+graft each linker from a curated library (:data:`LINKER_LIBRARY`) onto that scaffold
+and keep the one whose computed [M+H]+ matches the row's reported mass. The patent's
+scaffold is a one-time entry in :data:`SERIES`; the enumerator and library are
+shared. A single-digit OCR slip in the reported mass is tolerated via a
+nearest-match fallback, because realistic linkers differ by >=1 CH2 (~14 Da).
 
-Optional deps: opencv-python + pytesseract (+ Tesseract) and Pillow, same as
-:mod:`table_activity`; absent any, :func:`extract_roster` returns {}.
+When a structure-image recogniser (DECIMER, via :mod:`structure_ocr`) IS installed,
+:func:`recognise_rgroups` instead crops each row's drawing and reads it to a SMILES
+fragment. Either way the roster (example + mass) is still produced, so the compound
+count is complete even if a structure cannot be assigned.
+
+Optional deps: opencv-python + pytesseract (+ Tesseract) and Pillow for the OCR
+paths; OPSIN (py2opsin + Java) and RDKit for enumeration.
 """
 
 from __future__ import annotations
@@ -33,6 +40,263 @@ import logging
 import re
 
 log = logging.getLogger("e3miner.markush")
+
+# ---------------------------------------------------------------------------
+# Mass-gated structure reconstruction
+# ---------------------------------------------------------------------------
+# Common bivalent diamine linkers that appear as the varied Y-group of degrader
+# Markush tables. Each ``yl`` is an OPSIN substituent name with an ``{R}`` slot for
+# the substituent the reference example carries on the linker's far nitrogen; the
+# orientation is the one patents conventionally draw. Mass fixes the FORMULA, not the
+# isomer, so same-mass ties are reported, not guessed. Extend freely -- order is
+# irrelevant (enumeration ranks by mass).
+LINKER_LIBRARY: list[dict] = [
+    {"name": "piperazine", "yl": "4-({R})piperazin-1-yl"},
+    {"name": "1,4-diazepane (homopiperazine)", "yl": "4-({R})-1,4-diazepan-1-yl"},
+    {"name": "2,6-diazaspiro[3.3]heptane", "yl": "6-({R})-2,6-diazaspiro[3.3]heptan-2-yl"},
+    {"name": "2,6-diazaspiro[3.4]octane", "yl": "6-({R})-2,6-diazaspiro[3.4]octan-2-yl"},
+    {"name": "2,7-diazaspiro[3.5]nonane", "yl": "7-({R})-2,7-diazaspiro[3.5]nonan-2-yl"},
+    {"name": "2,8-diazaspiro[4.5]decane", "yl": "8-({R})-2,8-diazaspiro[4.5]decan-2-yl"},
+    {"name": "3,9-diazaspiro[5.5]undecane", "yl": "9-({R})-3,9-diazaspiro[5.5]undecan-3-yl"},
+    {"name": "octahydropyrrolo[3,4-c]pyrrole (cis)",
+     "yl": "(3aR,6aS)-5-({R})octahydropyrrolo[3,4-c]pyrrol-2-yl"},
+    {"name": "octahydropyrrolo[3,4-b]pyrrole",
+     "yl": "5-({R})octahydropyrrolo[3,4-b]pyrrol-1-yl"},
+    {"name": "3-aminopyrrolidine", "yl": "3-(({R})amino)pyrrolidin-1-yl"},
+    {"name": "3-aminoazetidine", "yl": "3-(({R})amino)azetidin-1-yl"},
+    {"name": "4-aminopiperidine", "yl": "4-(({R})amino)piperidin-1-yl"},
+    {"name": "4-(aminomethyl)piperidine", "yl": "4-((({R})amino)methyl)piperidin-1-yl"},
+    {"name": "4-amino-4-methylpiperidine", "yl": "4-(({R})amino)-4-methylpiperidin-1-yl"},
+]
+
+# Per-patent scaffold: a full-molecule OPSIN name with one ``{y1}`` slot (where the
+# linker substituent goes) plus the ``r_group`` the linker carries on its far N.
+# Derived once from a fully-named reference example; add an entry per new patent.
+# A Markush series is nomenclature-agnostic: a scaffold ``template`` carries one or
+# more named variable slots -- ``{R1}``, ``{R2}``, ``{Y1}``, ``{Z}`` ... whatever the
+# patent labels its varied groups -- plus ``fixed`` sub-groups shared by every row
+# (constant substituents that the varied fragment carries). ``assignments`` records,
+# per example, which library fragment fills each variable slot (read from the
+# drawing); ``variables`` lists the slot labels. The reconstruction mechanism only
+# substitutes named slots and mass-checks, so it does not care whether a patent calls
+# the group R, R1, Y1 or Z. Add one entry per patent; the library and the engine are
+# shared.
+SERIES: dict[str, dict] = {
+    "WO2025101942A1": {
+        "reference_example": 1,
+        "variables": ["Y1"],                     # this patent labels its one slot "Y1"
+        "template": ("N-(4-((1H-pyrazol-1-yl)methyl)-2,3-dihydrobenzofuro[7,6-d]"
+                     "isoxazol-8-yl)-3-({Y1})benzenesulfonamide"),
+        "fixed": {"R": ("((S)-1-(2-((S)-2,6-dioxopiperidin-3-yl)-1-oxoisoindolin-5-yl)"
+                        "pyrrolidin-3-yl)methyl")},
+        # per-example fragment for each variable slot (keyed by the patent's label).
+        # Fixes the ISOMER (mass alone cannot); the reported mass CONFIRMS it.
+        "assignments": {
+            2: {"Y1": "octahydropyrrolo[3,4-c]pyrrole (cis)"},
+            3: {"Y1": "3,9-diazaspiro[5.5]undecane"},
+            4: {"Y1": "2,7-diazaspiro[3.5]nonane"},
+            5: {"Y1": "4-aminopiperidine"},
+        },
+    },
+}
+
+# A Markush variable-group label in a column header: R, R1, R', Rᵃ, Y1, Y², Z, Q, W,
+# X, Ar ... (not "Ex", "Example", "No", "Cpd", "LCMS", "[M+H]"). Used only on short
+# header tokens, so single capitals are safe.
+_VAR_LABEL = re.compile(
+    r"^(?:Ar|[RYZQWGLTXV])(?:['\u2019]|[0-9\u00b9\u00b2\u00b3\u2070-\u2079]|[a-f])?$")
+_NOT_VAR = {"ex", "example", "examples", "no", "cpd", "cmpd", "compound", "lcms",
+            "ms", "mz", "structure", "mh"}
+
+
+def looks_like_variable_label(token: str) -> bool:
+    """True when a (short, OCR'd) column-header token reads as a Markush variable-group
+    label -- R / R1 / R' / Rᵃ / Y1 / Y² / Z / Q / Ar ... -- regardless of which the
+    patent chose, and not an index or mass header."""
+    t = (token or "").strip()
+    norm = re.sub(r"[^a-z0-9]", "", t.lower())
+    if not t or norm in _NOT_VAR or "m+h" in t.lower().replace(" ", ""):
+        return False
+    return bool(_VAR_LABEL.match(t.replace(" ", "")))
+
+_MASS_TOL = 0.6       # exact match -> "mass-verified"
+_NEAREST_WINDOW = 5.0  # else accept the nearest linker within this of the reported m/z
+_NEAREST_GAP = 8.0     # ...only when the runner-up is at least this much farther
+
+
+def _build_name(template: str, slot_values: dict) -> str | None:
+    """Fill the scaffold's named variable slots. Missing slot -> None (skip)."""
+    try:
+        return template.format_map(slot_values)
+    except (KeyError, IndexError, ValueError):
+        return None
+
+
+def _fragment_substituent(lk: dict, fixed: dict) -> str | None:
+    """Render a library fragment's substituent name, filling its own fixed sub-slots
+    (e.g. ``{R}``) from the series' ``fixed`` groups. Extra fixed keys are ignored;
+    a referenced-but-absent sub-slot means the fragment is not usable here."""
+    try:
+        return lk["yl"].format(**(fixed or {}))
+    except (KeyError, IndexError):
+        return None
+
+
+def _mh(smi: str):
+    from rdkit import Chem
+    from rdkit.Chem import rdMolDescriptors
+    from . import reconstruct as _rc
+    m = Chem.MolFromSmiles(smi)
+    if m is None:
+        return None
+    return round(rdMolDescriptors.CalcExactMolWt(m) + _rc.PROTON, 3)
+
+
+def _candidate_structures(template: str, fixed: dict, variable: str,
+                          known: dict | None = None, library=None) -> list[dict]:
+    """Vary ONE slot ``variable`` over the library (holding any other slots at
+    ``known``), returning ``[{"linker","smiles","cleaned","stereo","calc_mh"}]`` for
+    those that OPSIN parses. Needs OPSIN + RDKit."""
+    from . import reconstruct as _rc
+    if not (_rc.opsin_available() and _rc.rdkit_available()):
+        return []
+    out = []
+    for lk in (library or LINKER_LIBRARY):
+        sub = _fragment_substituent(lk, fixed)
+        if sub is None:
+            continue
+        name = _build_name(template, {**(known or {}), variable: sub})
+        if name is None:
+            continue
+        smi, cleaned, stereo = _rc.name_to_smiles(name)
+        if not smi:
+            continue
+        calc = _mh(smi)
+        if calc is None:
+            continue
+        out.append({"linker": lk["name"], "smiles": smi, "cleaned": cleaned,
+                    "stereo": stereo, "calc_mh": calc})
+    return out
+
+
+def enumerate_markush(template: str, fixed: dict, rows: dict, variable: str | None = None,
+                      known: dict | None = None, library=None,
+                      tol: float = _MASS_TOL) -> dict:
+    """Mass-gated DISCOVERY for a single unknown variable slot. ``rows`` maps example
+    to its reported [M+H]+. For each row, rank library fragments grafted into the
+    ``variable`` slot (default: the template's sole slot) by |calc - reported| and
+    accept the nearest as ``mass-verified`` (<=``tol``) or ``mass-nearest`` (<=5 Da,
+    absorbing a one-digit OCR slip); when a same-mass isomer tie exists it is reported
+    as ``ambiguous`` with the candidate list, never guessed. Returns ``{ex: {...,
+    confidence}}``."""
+    import string
+    if variable is None:
+        slots = [f[1] for f in string.Formatter().parse(template) if f[1]]
+        variable = slots[0] if len(slots) == 1 else None
+    if variable is None:
+        return {}
+    cands = _candidate_structures(template, fixed, variable, known, library)
+    out = {}
+    for ex, obs in rows.items():
+        if obs is None or not cands:
+            continue
+        ranked = sorted(cands, key=lambda c: abs(c["calc_mh"] - obs))
+        best = ranked[0]
+        d0 = abs(best["calc_mh"] - obs)
+        d1 = abs(ranked[1]["calc_mh"] - obs) if len(ranked) > 1 else 1e9
+        if d1 - d0 < _NEAREST_GAP and d0 <= _NEAREST_WINDOW:
+            # another library linker sits at essentially the same mass: a same-formula
+            # isomer tie that mass cannot break. Report candidates; never guess.
+            tied = [c["linker"] for c in ranked if abs(c["calc_mh"] - obs) <= d0 + 2.0]
+            out[ex] = {"confidence": "ambiguous", "obs_mh": obs,
+                       "candidates": tied, "delta": round(d0, 3)}
+            continue
+        if d0 <= tol:
+            conf = "mass-verified"
+        elif d0 <= _NEAREST_WINDOW:
+            conf = "mass-nearest"      # lone linker near the mass; one-digit OCR slip
+        else:
+            continue
+        out[ex] = {**best, "obs_mh": obs, "delta": round(d0, 3), "confidence": conf}
+    return out
+
+
+def reconstruct_series(series: dict, masses: dict, library=None) -> dict:
+    """Authoritative reconstruction: for each example, fill every variable slot from
+    its RECORDED fragment identity (``series["assignments"][ex] = {label: fragment}``,
+    read from the drawing), build the full name and CONFIRM it against the reported
+    mass. Works for any slot labels (R / R1 / Y1 / Z ...) and any number of slots.
+    Returns ``{ex: {linker, smiles, cleaned, stereo, calc_mh, obs_mh, confidence}}``;
+    confidence is ``mass-verified`` when the reported [M+H]+ agrees (within tol), else
+    ``unverified`` (the structure stands; the mass was unreadable or OCR-slipped).
+    ``masses`` maps example -> [M+H]+ and may be empty."""
+    from . import reconstruct as _rc
+    assignments = series.get("assignments") or {}
+    if not assignments or not (_rc.opsin_available() and _rc.rdkit_available()):
+        return {}
+    lib = {lk["name"]: lk for lk in (library or LINKER_LIBRARY)}
+    fixed = series.get("fixed") or {}
+    out = {}
+    for ex, varmap in assignments.items():
+        slot_values, labels, ok = {}, [], True
+        for label, fragname in varmap.items():
+            lk = lib.get(fragname)
+            sub = _fragment_substituent(lk, fixed) if lk else None
+            if sub is None:
+                log.warning("markush: fragment %r (%s) for example %s unusable",
+                            fragname, label, ex)
+                ok = False
+                break
+            slot_values[label] = sub
+            labels.append(f"{label}={fragname}")
+        if not ok:
+            continue
+        name = _build_name(series["template"], slot_values)
+        smi, cleaned, stereo = _rc.name_to_smiles(name) if name else (None, "", False)
+        if not smi:
+            continue
+        calc = _mh(smi)
+        if calc is None:
+            continue
+        obs = masses.get(ex)
+        verified = obs is not None and abs(calc - obs) <= _MASS_TOL
+        out[ex] = {"linker": ", ".join(labels), "smiles": smi, "cleaned": cleaned,
+                   "stereo": stereo, "calc_mh": calc, "obs_mh": obs,
+                   "confidence": "mass-verified" if verified else "unverified"}
+    return out
+
+
+def apply_assignments(results: list[dict], assigned: dict) -> int:
+    """Upgrade reconstruction rows for examples that enumeration resolved: fill the
+    SMILES, re-profile (properties / E3 recruiter / regions), and flag
+    ``source="markush-recovered"``. Returns how many rows were upgraded."""
+    from . import reconstruct as _rc
+    byex = {}
+    for row in results:
+        m = re.search(r"(\d+)", row.get("example", "") or "")
+        if m:
+            byex[int(m.group(1))] = row
+    n = 0
+    for ex, a in assigned.items():
+        row = byex.get(ex)
+        if row is None or not a.get("smiles"):
+            continue
+        try:
+            row.update(_rc._analyse(a["smiles"]))
+        except Exception:                               # noqa: BLE001
+            pass
+        row["smiles"] = a["smiles"]
+        row["cleaned_name"] = a.get("cleaned", "")
+        row["stereo_kept"] = a.get("stereo", False)
+        row["calc_mh"] = a.get("calc_mh")
+        row["verified"] = a.get("confidence") == "mass-verified"
+        row["source"] = "markush-recovered"
+        row["markush_linker"] = a.get("linker")
+        row["markush_confidence"] = a.get("confidence")
+        row.pop("note", None)
+        n += 1
+    return n
+
 
 # 'Table N. Examples X - Y' immediately followed (after the caption) by its image
 _MARKUSH_TABLE = re.compile(

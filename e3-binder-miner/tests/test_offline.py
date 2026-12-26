@@ -1694,6 +1694,45 @@ def test_markush_find_tables_and_merge():
     assert new["source"] == "markush-image" and "Table 1" in new["note"]
 
 
+def test_markush_variable_label_detector():
+    """The variable-group column is recognised whatever the patent calls it
+    (R / R1 / R' / Ra / Y1 / Y2 / Z / Q / Ar), and index/mass headers are not."""
+    from e3miner import markush
+    for lab in ("Y1", "Y\u00b9", "R", "R1", "R\u00b2", "Ra", "R'", "Z", "Q", "Ar"):
+        assert markush.looks_like_variable_label(lab), lab
+    for lab in ("Ex.", "Example", "No.", "LCMS [M+H]+", "[M+H]+", "Cpd", "Structure"):
+        assert not markush.looks_like_variable_label(lab), lab
+
+
+def test_markush_reconstruct_series_nomenclature():
+    """The reconstruction engine fills named scaffold slots and mass-confirms, and is
+    independent of the slot's label: relabelling Y1 -> R1 yields identical structures.
+    Blind enumeration refuses to pick between same-mass isomers. Gated on OPSIN+RDKit."""
+    from e3miner import markush
+    from e3miner import reconstruct as rc
+    if not (rc.opsin_available() and rc.rdkit_available()):
+        return
+    ser = markush.SERIES["WO2025101942A1"]
+    masses = {2: 832.4, 3: 874.3, 4: 846.4, 5: 820.3}
+    res = markush.reconstruct_series(ser, masses)
+    assert set(res) == {2, 3, 4, 5}
+    assert all(res[ex]["confidence"] == "mass-verified" for ex in res)
+    assert all(res[ex]["smiles"] for ex in res)
+
+    # same engine, slot relabelled Y1 -> R1: structures must be identical
+    ser2 = dict(ser)
+    ser2["template"] = ser["template"].replace("{Y1}", "{R1}")
+    ser2["assignments"] = {ex: {"R1": v["Y1"]} for ex, v in ser["assignments"].items()}
+    res2 = markush.reconstruct_series(ser2, masses)
+    assert {ex: res2[ex]["smiles"] for ex in res2} == {ex: res[ex]["smiles"] for ex in res}
+
+    # mass-blind discovery must flag the same-formula isomer ties, not guess
+    disc = markush.enumerate_markush(ser["template"], ser["fixed"], masses)
+    assert disc[2]["confidence"] == "ambiguous" and len(disc[2]["candidates"]) > 1
+    assert disc[5]["confidence"] == "ambiguous"
+    assert disc[3]["confidence"] == "mass-verified"      # C9 linker is unique at its mass
+
+
 def test_markush_extract_roster_ocr():
     """extract_roster OCRs the example-number and [M+H] columns of a Markush table
     image; example numbers fall back to the caption range when a cell is unread.
