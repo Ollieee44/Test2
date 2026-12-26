@@ -122,6 +122,23 @@ _HANDLE_DEFS = [
     # degrader examples.
     ("cereblon (aryl-dihydrouracil)", "CRBN",
      "[#6]N1C(=O)NC(=O)CC1", "generalized"),
+    # --- IAP (cIAP1 / XIAP) SMAC-mimetics -------------------------------------
+    # The conserved IAP-binding pharmacophore is the AVPI N-terminus mimic: an
+    # N-methyl-alanine capping an amide onto a proline/pyrrolidine-2-carboxamide
+    # (LCL161, birinapant monomer, SNIPER recruiters). Keyed on that dipeptide
+    # mimic, which does not occur in the CRBN/VHL/MDM2 cores.
+    ("IAP SMAC-mimetic (N-methylalanyl-pyrrolidine)", "IAP",
+     "[CH3][NX3;H1][CX4;H1]([CH3])C(=O)[NX3;H1][CX4;H1]C(=O)[NX3]1[CH2][CH2][CH2][CX4;H1]1",
+     "generalized"),
+    # --- MDM2 (p53-MDM2) antagonists ------------------------------------------
+    # Two established recruiter chemotypes. (1) The cis-4,5-diaryl-2-imidazoline
+    # (nutlin / RG7112), N1 acylated as the exit vector. (2) The pyrrolidine
+    # spiro-oxindole (idasanutlin/RG7388, milademetan): the oxindole C3 is a spiro
+    # quaternary centre (R2) -- which a plain, non-spiro oxindole is not.
+    ("MDM2 (cis-4,5-diaryl-2-imidazoline)", "MDM2",
+     "[c]C1=N[CX4;H1]([c])[CX4;H1]([c])N1[CX3]=[OX1]", "canonical"),
+    ("MDM2 (pyrrolidine spiro-oxindole)", "MDM2",
+     "[CX4;R2]1C(=O)Nc2ccccc21", "generalized"),
 ]
 _HANDLE_SMARTS = None
 

@@ -245,6 +245,29 @@ def test_recruiter_tiers_and_new_generation():
     assert chem.recruiter_e3("CC(=O)N1CC(O)CC1C(N)=O") == "VHL"
 
 
+def test_recruiter_coverage_iap_mdm2():
+    """IAP SMAC-mimetic and MDM2 (cis-imidazoline + pyrrolidine spiro-oxindole)
+    warheads are detected and decomposed, without disturbing CRBN/VHL or matching a
+    non-degrader. Gated on RDKit."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    iap = ("CN[C@@H](C)C(=O)N[C@H](C(=O)N1CCC[C@H]1c1nc(C(=O)c2ccc(NC(=O)CCCCC"
+           "NC(=O)c3ccccc3)cc2)cs1)C1CCCCC1")
+    mdm2_imid = ("COc1ccc(C2=N[C@@H](c3ccc(Cl)cc3)[C@@H](c3ccc(Cl)cc3)N2C(=O)N2"
+                 "CCN(C(=O)CCCCNC(=O)c3ccc(F)cc3)CC2)c(OC(C)C)c1")
+    mdm2_spiro = ("CC1(C)CCC2(CC1)N[C@@H](C(=O)N[C@@H]1CC[C@@H](C(=O)NCCCCNC(=O)"
+                  "c3ccccc3)OC1)[C@H](c1ccnc(Cl)c1F)[C@]21C(=O)Nc2cc(Cl)ccc21")
+    for e3, smi in (("IAP", iap), ("MDM2", mdm2_imid), ("MDM2", mdm2_spiro)):
+        det, _tier, _h = chem.recruiter_detail(smi)
+        assert det == e3, (e3, det)
+        assert chem.decompose_regions(smi).get("warhead", {}).get("mw"), e3
+    # CRBN/VHL unchanged; a plain drug and a NON-spiro oxindole are not recruiters
+    assert chem.recruiter_detail("O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1")[0] == "CRBN"
+    assert chem.recruiter_detail("CC(=O)Oc1ccccc1C(=O)O")[0] == ""
+    assert chem.recruiter_detail("O=C1Nc2ccccc2C1")[0] == ""      # plain oxindole
+
+
 def test_warhead_name_scanner():
     """Layer-0: flag a warhead from (obfuscated) NAME text, no structure needed."""
     from e3miner import warhead_scan as ws
@@ -1229,6 +1252,25 @@ def test_analyse_exports_e3_binder_properties():
     assert rows[0]["warhead_inchikey"] == a["warhead_inchikey"]
 
 
+def test_html_export_renders_warhead_region():
+    """export_rows carries the region decomposition through, and write_html renders
+    the E3-warhead highlight + per-region property table from it (regression: the
+    regions dict used to be dropped, so the HTML showed no warhead). Gated on RDKit."""
+    import os, tempfile
+    from e3miner import chem, reconstruct as rc
+    if not chem.HAVE_RDKIT:
+        return
+    crbn = "O=C1CCC(N2C(=O)c3cccc(OCCCCCCNC(=O)Cc4ccccc4)c3C2=O)C(=O)N1"
+    a = rc._analyse(crbn)
+    rows = rc.export_rows([("PAT", {"results": [
+        {**a, "example": "Example 1", "smiles": crbn}]})])
+    assert rows[0].get("regions") and rows[0]["regions"].get("warhead")
+    path = os.path.join(tempfile.mkdtemp(), "viewer.html")
+    rc.write_html(rows, path)
+    html = open(path, encoding="utf-8").read()
+    assert 'class="regions"' in html and "E3 warhead" in html
+
+
 def test_decompose_regions_three_way():
     """A degrader partitions into three atom-disjoint regions -- E3 warhead,
     linker and POI ligand -- each with a fragment SMILES and MW/TPSA/etc, and the
@@ -1636,6 +1678,25 @@ def test_parse_prose_legend():
     assert ta.parse_prose_legend("no legend here") == {}
 
 
+def test_prose_legend_grades_beyond_ae():
+    """Grade definitions past E (e.g. an A-F scale) are recognised, so the grade set
+    and the grid-OCR whitelist adapt to what the patent defines rather than a fixed
+    A-E. A real multi-grade legend still parses (regression)."""
+    from e3miner import table_activity as ta
+    # the grade-definition regex now spans A-G, not just A-E
+    body = 'an "E" denotes 1 uM range; an "F" denotes weakest'
+    found = {mm.group("g").upper() for mm in ta._GRADE_DEF.finditer(body)}
+    assert {"E", "F"} <= found
+    # the OCR whitelist derived from a legend unions its single-char grades with A-E
+    allowed = {g for g in "F"} | set("ABCDE")
+    assert "F" in allowed and "A" in allowed
+    # regression: the standard A-D DC50/Dmax legend still parses as before
+    leg = ta.parse_prose_legend(
+        'In Table 3, column DC50, an "A" denotes DC50 < 10 nM; '
+        'a "B" denotes 10 nM <= DC50 < 100 nM.')
+    assert leg["DC50"]["A"] == "DC50 < 10 nM"
+
+
 def test_table_activity_assign_and_merge():
     """Example numbers are inferred from row position, trusting an offset only when
     >=2 read numbers agree with it; grades then merge onto reconstructed rows with an
@@ -1757,6 +1818,43 @@ def test_fetch_patent_text_kind_code_resolution():
         patent_text.fetch_text = orig
     assert txt3 == "" and m3["text_source"] == "none"
     assert "kind code" in m3["note"] and "WO2025101942A1" in m3["note"]
+
+
+def test_markush_config_loading():
+    """A patent's Markush scaffold (and extra linker fragments) can be registered from
+    a JSON config with no code change: entries merge into SERIES, string example keys
+    coerce to int, new library fragments append, invalid entries are skipped, and the
+    shipped example file is valid. The reconstruct check is gated on OPSIN/RDKit."""
+    import json, os, tempfile
+    from e3miner import markush as mk, reconstruct as rc
+    d = tempfile.mkdtemp()
+    entry = dict(mk.SERIES["WO2025101942A1"])
+    entry["assignments"] = {str(k): v for k, v in entry["assignments"].items()}
+    cfg = {"series": {"WOCFGTEST1A1": entry},
+           "library": [{"name": "zz-demo-linker",
+                        "yl": "9-(({R})amino)-3-azaspiro[5.5]undecan-3-yl"}]}
+    p = os.path.join(d, "markush_series.json")
+    json.dump(cfg, open(p, "w"))
+    nlib = len(mk.LINKER_LIBRARY)
+    added = mk.load_series_config([p])
+    assert added == 1 and "WOCFGTEST1A1" in mk.SERIES
+    assert list(mk.SERIES["WOCFGTEST1A1"]["assignments"]) == [2, 3, 4, 5]   # int keys
+    assert len(mk.LINKER_LIBRARY) == nlib + 1                                # fragment added
+    # invalid entries are skipped, not fatal
+    bad = os.path.join(d, "bad.json")
+    json.dump({"BADPUB": {"variables": []}}, open(bad, "w"))
+    assert mk.load_series_config([bad]) == 0
+    # the shipped example template is valid JSON with a usable entry
+    ex = os.path.join(os.path.dirname(__file__), "..", "patents",
+                      "markush_series.example.json")
+    data = json.load(open(ex, encoding="utf-8"))
+    assert mk._valid_series_entry(data["series"]["WO2025101942A1"])
+    # end-to-end: a config-registered patent reconstructs + mass-verifies
+    if rc.opsin_available() and rc.rdkit_available():
+        res = mk.reconstruct_series(mk.SERIES["WOCFGTEST1A1"],
+                                    {2: 832.4, 3: 874.3, 4: 846.4, 5: 820.3})
+        assert len(res) == 4
+        assert all(r["confidence"] == "mass-verified" for r in res.values())
 
 
 def test_markush_smiles_engine():

@@ -36,7 +36,9 @@ paths; OPSIN (py2opsin + Java) and RDKit for enumeration.
 from __future__ import annotations
 
 import io
+import json
 import logging
+import os
 import re
 
 log = logging.getLogger("e3miner.markush")
@@ -99,6 +101,87 @@ SERIES: dict[str, dict] = {
         },
     },
 }
+
+# Whether the external config has been merged in yet (once per process is enough).
+_CONFIG_LOADED = False
+
+
+def _valid_series_entry(e) -> bool:
+    """A config scaffold entry is usable iff it has a non-empty name ``template``,
+    a ``variables`` list, and (if present) an ``assignments`` object."""
+    return (isinstance(e, dict) and isinstance(e.get("template"), str)
+            and e.get("template").strip() and isinstance(e.get("variables"), list)
+            and isinstance(e.get("assignments", {}), dict)
+            and isinstance(e.get("fixed", {}), dict))
+
+
+def load_series_config(paths=None) -> int:
+    """Merge Markush scaffold definitions from JSON file(s) into :data:`SERIES`, so a
+    third party registers a patent's scaffold (and any new linker fragments) as DATA,
+    with no code change. This is the honest generalization of Markush recovery: the
+    mass-gated engine and library are shared; onboarding a patent is a config entry,
+    not a code edit. (Auto-deriving the scaffold from an arbitrary patent would need
+    recognition of the Markush CORE DRAWING -- the varied position is defined by that
+    image, not by any chemical heuristic -- so the template is still authored once
+    from a named reference example; this just moves it out of code.)
+
+    Each file is JSON shaped either as ``{"<PUB>": <entry>, ...}`` or as
+    ``{"series": {...}, "library": [{"name","yl"}, ...]}``. An ``<entry>`` matches a
+    built-in :data:`SERIES` value (``reference_example``, ``variables``, ``template``,
+    ``fixed``, ``assignments``); assignment keys may be string example numbers (JSON)
+    and are coerced to int. Reads, in order: any ``paths`` given; the os.pathsep-split
+    ``$E3MINER_MARKUSH_SERIES``; then ``./patents/markush_series.json`` if present.
+    Later files win. Malformed entries are skipped with a warning. Returns the number
+    of patent scaffolds added or overridden."""
+    cand = list(paths or [])
+    env = os.environ.get("E3MINER_MARKUSH_SERIES")
+    if env:
+        cand += [p for p in env.split(os.pathsep) if p]
+    cand.append(os.path.join("patents", "markush_series.json"))
+    n = 0
+    for p in cand:
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception as e:                              # noqa: BLE001
+            log.warning("markush series config %s unreadable: %s", p, e)
+            continue
+        if not isinstance(data, dict):
+            log.warning("markush series config %s: top level must be a JSON object", p)
+            continue
+        series = data.get("series") if "series" in data or "library" in data else data
+        extra_lib = data.get("library") if isinstance(data.get("library"), list) else []
+        # extra library fragments first, so scaffolds that reference them resolve
+        have = {lk["name"] for lk in LINKER_LIBRARY}
+        for lk in extra_lib:
+            if isinstance(lk, dict) and lk.get("name") and lk.get("yl") and lk["name"] not in have:
+                LINKER_LIBRARY.append({"name": lk["name"], "yl": lk["yl"]})
+                have.add(lk["name"])
+        if not isinstance(series, dict):
+            continue
+        for pub, entry in series.items():
+            if not _valid_series_entry(entry):
+                log.warning("markush series config %s: entry %r invalid, skipped", p, pub)
+                continue
+            entry = dict(entry)
+            if "assignments" in entry:
+                entry["assignments"] = {int(k): v for k, v in entry["assignments"].items()}
+            SERIES[pub] = entry
+            n += 1
+    return n
+
+
+def ensure_config_loaded() -> None:
+    """Merge the external Markush config once per process (idempotent)."""
+    global _CONFIG_LOADED
+    if not _CONFIG_LOADED:
+        _CONFIG_LOADED = True
+        try:
+            load_series_config()
+        except Exception as e:                              # noqa: BLE001
+            log.warning("markush config load failed: %s", e)
 
 # A Markush variable-group label in a column header: R, R1, R', Rᵃ, Y1, Y², Z, Q, W,
 # X, Ar ... (not "Ex", "Example", "No", "Cpd", "LCMS", "[M+H]"). Used only on short

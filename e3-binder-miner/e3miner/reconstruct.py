@@ -673,6 +673,11 @@ def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
                       "chembl_activity", "chembl_targets", "chembl_url",
                       "chembl_max_phase"):
                 row[k] = row.get(k) or ""
+            # The warhead/linker/POI decomposition (atom indices + per-region props)
+            # drives the HTML viewer's region highlight and property table; carry it
+            # through in-memory. The flat exporters (csv/sdf/xlsx) select explicit
+            # keys, so this does not affect them.
+            row["regions"] = r.get("regions")
             rows.append(row)
     return rows
 

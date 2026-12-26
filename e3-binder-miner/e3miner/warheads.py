@@ -73,6 +73,14 @@ WARHEAD_SUBSTRUCTURE = {
     # isoindolinone-glutarimide (lenalidomide)
     "CRBN": ["O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1",
              "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1"],
+    # IAP (cIAP1/XIAP) SMAC-mimetic: the N-methylalanyl -> amide -> pyrrolidine-2-
+    # carboxamide AVPI mimic shared by LCL161/birinapant/SNIPER recruiters.
+    "IAP": ["CNC(C)C(=O)NC(C(=O)N1CCCC1)C1CCCCC1"],
+    # MDM2: the nutlin cis-diaryl-imidazoline. (The idasanutlin/milademetan
+    # pyrrolidine spiro-oxindole can't be expressed as one SMILES substructure --
+    # it needs the "spiro quaternary C" SMARTS -- so it is covered by the detection
+    # handle in chem.py, not this ChEMBL-search SMILES set.)
+    "MDM2": ["C1=NC(c2ccccc2)C(c2ccccc2)N1"],
 }
 
 
