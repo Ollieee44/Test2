@@ -245,6 +245,29 @@ def test_recruiter_tiers_and_new_generation():
     assert chem.recruiter_e3("CC(=O)N1CC(O)CC1C(N)=O") == "VHL"
 
 
+def test_recruiter_coverage_iap_mdm2():
+    """IAP SMAC-mimetic and MDM2 (cis-imidazoline + pyrrolidine spiro-oxindole)
+    warheads are detected and decomposed, without disturbing CRBN/VHL or matching a
+    non-degrader. Gated on RDKit."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    iap = ("CN[C@@H](C)C(=O)N[C@H](C(=O)N1CCC[C@H]1c1nc(C(=O)c2ccc(NC(=O)CCCCC"
+           "NC(=O)c3ccccc3)cc2)cs1)C1CCCCC1")
+    mdm2_imid = ("COc1ccc(C2=N[C@@H](c3ccc(Cl)cc3)[C@@H](c3ccc(Cl)cc3)N2C(=O)N2"
+                 "CCN(C(=O)CCCCNC(=O)c3ccc(F)cc3)CC2)c(OC(C)C)c1")
+    mdm2_spiro = ("CC1(C)CCC2(CC1)N[C@@H](C(=O)N[C@@H]1CC[C@@H](C(=O)NCCCCNC(=O)"
+                  "c3ccccc3)OC1)[C@H](c1ccnc(Cl)c1F)[C@]21C(=O)Nc2cc(Cl)ccc21")
+    for e3, smi in (("IAP", iap), ("MDM2", mdm2_imid), ("MDM2", mdm2_spiro)):
+        det, _tier, _h = chem.recruiter_detail(smi)
+        assert det == e3, (e3, det)
+        assert chem.decompose_regions(smi).get("warhead", {}).get("mw"), e3
+    # CRBN/VHL unchanged; a plain drug and a NON-spiro oxindole are not recruiters
+    assert chem.recruiter_detail("O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1")[0] == "CRBN"
+    assert chem.recruiter_detail("CC(=O)Oc1ccccc1C(=O)O")[0] == ""
+    assert chem.recruiter_detail("O=C1Nc2ccccc2C1")[0] == ""      # plain oxindole
+
+
 def test_warhead_name_scanner():
     """Layer-0: flag a warhead from (obfuscated) NAME text, no structure needed."""
     from e3miner import warhead_scan as ws
