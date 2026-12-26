@@ -1694,6 +1694,60 @@ def test_markush_find_tables_and_merge():
     assert new["source"] == "markush-image" and "Table 1" in new["note"]
 
 
+def test_markush_smiles_engine():
+    """SMILES-level generic-core engine: molzip assembly, core/variable decomposition
+    round-trip, and mass-gated enumeration over fragment SMILES -- the path used when
+    the shared core comes from a structure recogniser, not a name. Needs RDKit."""
+    from e3miner import markush, reconstruct as rc
+    if not rc.rdkit_available():
+        return
+    from rdkit import Chem
+    from rdkit.Chem import rdMolDescriptors
+
+    def canon(s):
+        return Chem.MolToSmiles(Chem.MolFromSmiles(s))
+
+    def mh(s):
+        m = Chem.MolFromSmiles(s)
+        return round(rdMolDescriptors.CalcExactMolWt(m) + rc.PROTON, 3)
+
+    # assemble a monovalent R-group onto a connected core
+    assert canon(markush.assemble_smiles("[*:1]c1ccccc1", "[*:1]C")) == canon("Cc1ccccc1")
+    # decompose then recompose must round-trip
+    core, var = markush.core_from_reference("Cc1ccccc1", "[CH3]")
+    assert core and var
+    assert canon(markush.assemble_smiles(core, var)) == canon("Cc1ccccc1")
+    # mass-gated enumeration assigns the right fragment per row
+    lib = [{"name": "Cl", "frag": "[*:1]Cl"}, {"name": "Br", "frag": "[*:1]Br"}]
+    rows = {1: mh("Clc1ccccc1"), 2: mh("Brc1ccccc1")}
+    res = markush.enumerate_smiles("[*:1]c1ccccc1", rows, lib)
+    assert res[1]["label"] == "Cl" and res[1]["confidence"] == "mass-verified"
+    assert res[2]["label"] == "Br" and res[2]["confidence"] == "mass-verified"
+
+
+def test_structure_ocr_decimer_massgated():
+    """When the DECIMER recogniser is installed, smiles_from_image reads a structure
+    drawing and mass-gates it. Gated on the recogniser (skips in CI where it is not
+    installed); loads TensorFlow, so it is the heavy path."""
+    from e3miner import structure_ocr as so
+    if not so.recognizer_available():
+        return
+    import io
+    from rdkit import Chem
+    from rdkit.Chem import Draw, rdMolDescriptors
+    smi = "O=C1CCC(N2Cc3ccccc3C2=O)C(=O)N1"      # small isoindolinone-glutarimide
+    m = Chem.MolFromSmiles(smi)
+    mh = round(rdMolDescriptors.CalcExactMolWt(m) + 1.00728, 3)
+    buf = io.BytesIO()
+    Draw.MolToImage(m, size=(500, 400)).save(buf, "PNG")
+    r = so.smiles_from_image(buf.getvalue(), obs_mh=mh, tol=0.6)
+    # test OUR wrapper, not DECIMER's accuracy: recognition ran, mass was computed,
+    # and the verified flag is consistent with the wrapper's own mass comparison.
+    assert r["smiles"] and Chem.MolFromSmiles(r["smiles"]) is not None
+    assert isinstance(r["calc_mh"], float)
+    assert r["verified"] == (abs(r["calc_mh"] - mh) <= 0.6)
+
+
 def test_markush_variable_label_detector():
     """The variable-group column is recognised whatever the patent calls it
     (R / R1 / R' / Ra / Y1 / Y2 / Z / Q / Ar), and index/mass headers are not."""

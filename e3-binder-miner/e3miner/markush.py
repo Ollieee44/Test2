@@ -198,26 +198,143 @@ def enumerate_markush(template: str, fixed: dict, rows: dict, variable: str | No
     cands = _candidate_structures(template, fixed, variable, known, library)
     out = {}
     for ex, obs in rows.items():
-        if obs is None or not cands:
+        a = _classify(cands, obs, tol)
+        if a is not None:
+            out[ex] = a
+    return out
+
+
+def _classify(cands: list[dict], obs, tol: float = _MASS_TOL) -> dict | None:
+    """Rank mass candidates for one row by |calc - reported| and decide. Returns the
+    winning candidate augmented with ``obs_mh``/``delta``/``confidence``
+    (``mass-verified`` <=tol, or ``mass-nearest`` <=5 Da when alone), or an
+    ``ambiguous`` record with the tied ``candidates`` when a same-mass isomer sits
+    within reach, or None when nothing is close enough. Each candidate must carry
+    ``calc_mh`` and a ``linker`` or ``label``."""
+    if obs is None or not cands:
+        return None
+    ranked = sorted(cands, key=lambda c: abs(c["calc_mh"] - obs))
+    best = ranked[0]
+    d0 = abs(best["calc_mh"] - obs)
+    d1 = abs(ranked[1]["calc_mh"] - obs) if len(ranked) > 1 else 1e9
+    if d1 - d0 < _NEAREST_GAP and d0 <= _NEAREST_WINDOW:
+        tied = [c.get("linker") or c.get("label")
+                for c in ranked if abs(c["calc_mh"] - obs) <= d0 + 2.0]
+        return {"confidence": "ambiguous", "obs_mh": obs, "delta": round(d0, 3),
+                "candidates": tied}
+    if d0 <= tol:
+        conf = "mass-verified"
+    elif d0 <= _NEAREST_WINDOW:
+        conf = "mass-nearest"
+    else:
+        return None
+    return {**best, "obs_mh": obs, "delta": round(d0, 3), "confidence": conf}
+
+
+# ---------------------------------------------------------------------------
+# SMILES-level engine: generic core (a drawn scaffold, or an R-group decomposition)
+# with marked attachment points, assembled with variable fragments. Unlike the
+# name-template path this needs no name for the core, so it serves patents whose
+# shared scaffold is a "Formula (I)" DRAWING read by a structure recogniser.
+# ---------------------------------------------------------------------------
+def assemble_smiles(core: str, *frags: str) -> str | None:
+    """Join a core SMILES to one or more fragment SMILES at matching map-numbered
+    dummy atoms (``[*:1]``, ``[*:2]`` ...) via RDKit ``molzip``. Handles any valence,
+    so one call covers a monovalent R-group on a connected core and a bivalent linker
+    bridging two core pieces alike. Returns canonical SMILES, or None on failure."""
+    try:
+        from rdkit import Chem
+        m = Chem.MolFromSmiles(core)
+        if m is None:
+            return None
+        for f in frags:
+            fm = Chem.MolFromSmiles(f)
+            if fm is None:
+                return None
+            m = Chem.CombineMols(m, fm)
+        return Chem.MolToSmiles(Chem.molzip(m))
+    except Exception as e:                               # noqa: BLE001
+        log.debug("assemble_smiles failed: %s", e)
+        return None
+
+
+def core_from_reference(ref_smiles: str, var_smarts: str) -> tuple[str | None, str | None]:
+    """Decompose a fully-known reference molecule into ``(core, variable)``, breaking
+    the bonds between the ``var_smarts`` substructure and the rest and capping both
+    sides with map-numbered dummies. Attachment numbering is stable (the dummy whose
+    core-side neighbour is aromatic gets the lower number), so a fragment extracted
+    from one example assembles onto another example's core in the right orientation.
+    Returns ``(None, None)`` if the substructure is absent."""
+    try:
+        from rdkit import Chem
+        m = Chem.MolFromSmiles(ref_smiles)
+        var = Chem.MolFromSmarts(var_smarts)
+        if m is None or var is None:
+            return None, None
+        match = set(m.GetSubstructMatch(var))
+        if not match:
+            return None, None
+        cuts = []
+        for b in m.GetBonds():
+            a, c = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+            if (a in match) ^ (c in match):
+                va, ca = (a, c) if a in match else (c, a)
+                cuts.append((va, ca, b.GetBondType()))
+        if not cuts:
+            return None, None
+        cuts.sort(key=lambda t: (not m.GetAtomWithIdx(t[1]).GetIsAromatic(),
+                                 m.GetAtomWithIdx(t[1]).GetAtomicNum(), t[1]))
+        for at in m.GetAtoms():
+            at.SetBoolProp("_v", at.GetIdx() in match)
+        rw = Chem.RWMol(m)
+        for k, (va, ca, bt) in enumerate(cuts, start=1):
+            rw.RemoveBond(va, ca)
+            dc = rw.AddAtom(Chem.Atom(0))
+            rw.GetAtomWithIdx(dc).SetAtomMapNum(k)
+            rw.GetAtomWithIdx(dc).SetBoolProp("_v", False)
+            rw.AddBond(ca, dc, bt)
+            dv = rw.AddAtom(Chem.Atom(0))
+            rw.GetAtomWithIdx(dv).SetAtomMapNum(k)
+            rw.GetAtomWithIdx(dv).SetBoolProp("_v", True)
+            rw.AddBond(va, dv, bt)
+        m2 = rw.GetMol()
+        Chem.SanitizeMol(m2)
+        core = Chem.MolFragmentToSmiles(
+            m2, [a.GetIdx() for a in m2.GetAtoms() if not a.GetBoolProp("_v")])
+        varf = Chem.MolFragmentToSmiles(
+            m2, [a.GetIdx() for a in m2.GetAtoms() if a.GetBoolProp("_v")])
+        return core, varf
+    except Exception as e:                               # noqa: BLE001
+        log.debug("core_from_reference failed: %s", e)
+        return None, None
+
+
+def enumerate_smiles(core: str, rows: dict, frag_library: list[dict],
+                     tol: float = _MASS_TOL) -> dict:
+    """SMILES-level mass-gated reconstruction: assemble ``core`` with each fragment in
+    ``frag_library`` (each ``{"name", "frag"}`` where ``frag`` is a SMILES with
+    matching ``[*:n]`` dummies) and, per row, keep the mass match with the same
+    confidence / isomer-ambiguity rules as :func:`enumerate_markush`. Use this when
+    the core and fragments come from a structure recogniser rather than from names.
+    Returns ``{ex: {label, smiles, calc_mh, obs_mh, delta, confidence}}``."""
+    from . import reconstruct as _rc
+    if not _rc.rdkit_available():
+        return {}
+    cands = []
+    for fr in frag_library:
+        smi = assemble_smiles(core, fr["frag"])
+        if not smi:
             continue
-        ranked = sorted(cands, key=lambda c: abs(c["calc_mh"] - obs))
-        best = ranked[0]
-        d0 = abs(best["calc_mh"] - obs)
-        d1 = abs(ranked[1]["calc_mh"] - obs) if len(ranked) > 1 else 1e9
-        if d1 - d0 < _NEAREST_GAP and d0 <= _NEAREST_WINDOW:
-            # another library linker sits at essentially the same mass: a same-formula
-            # isomer tie that mass cannot break. Report candidates; never guess.
-            tied = [c["linker"] for c in ranked if abs(c["calc_mh"] - obs) <= d0 + 2.0]
-            out[ex] = {"confidence": "ambiguous", "obs_mh": obs,
-                       "candidates": tied, "delta": round(d0, 3)}
+        calc = _mh(smi)
+        if calc is None:
             continue
-        if d0 <= tol:
-            conf = "mass-verified"
-        elif d0 <= _NEAREST_WINDOW:
-            conf = "mass-nearest"      # lone linker near the mass; one-digit OCR slip
-        else:
-            continue
-        out[ex] = {**best, "obs_mh": obs, "delta": round(d0, 3), "confidence": conf}
+        cands.append({"label": fr["name"], "linker": fr["name"], "smiles": smi,
+                      "calc_mh": calc})
+    out = {}
+    for ex, obs in rows.items():
+        a = _classify(cands, obs, tol)
+        if a is not None:
+            out[ex] = a
     return out
 
 
