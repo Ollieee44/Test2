@@ -1589,6 +1589,87 @@ def test_patent_leadmine_source():
     assert bad["available"] is False and bad["by_name"] == {}
 
 
+def test_parse_prose_legend():
+    """The prose grade legend ('In Table 3, column DC50, an "A" denotes DC50 < 10
+    nM; ...') parses per-metric, with HTML entities/sub-tags decoded so '&lt;'
+    becomes '<' instead of truncating at its ';'."""
+    from e3miner import table_activity as ta
+    text = (
+        'In Table 3, column DC<sub>50</sub>, an "A" denotes DC<sub>50</sub> &lt; 10 nM; '
+        'a "B" denotes 10 nM &le; DC<sub>50</sub> &lt; 100 nM; '
+        'a "C" denotes 100 nM &le; DC<sub>50</sub> &lt; 1000 nM; '
+        'D represents that a DC<sub>50</sub> was not calculated due to screening parameters. '
+        'In Table 3, column D<sub>max</sub>, an "A" denotes D<sub>max</sub> &gt; 75%; '
+        'a "B" denotes 50% &lt; D<sub>max</sub> &le; 75%; '
+        'D represents that a D<sub>max</sub> &le; 25%.')
+    leg = ta.parse_prose_legend(text)
+    assert set(leg) == {"DC50", "Dmax"}                 # no bogus bare 'DC' metric
+    assert leg["DC50"]["A"] == "DC50 < 10 nM"
+    assert leg["DC50"]["B"] == "10 nM ≤ DC50 < 100 nM"
+    assert leg["DC50"]["D"] == "DC50 was not calculated"   # 'that a'/'due to' stripped
+    assert leg["Dmax"]["A"] == "Dmax > 75%"
+    assert ta.describe_grade(leg, "DC50", "A") == "A (DC50 < 10 nM)"
+    assert ta.describe_grade(leg, "DC50", "Z") == "Z"   # unknown grade -> bare
+    assert ta.parse_prose_legend("no legend here") == {}
+
+
+def test_table_activity_assign_and_merge():
+    """Example numbers are inferred from row position, trusting an offset only when
+    >=2 read numbers agree with it; grades then merge onto reconstructed rows with an
+    image-ocr flag."""
+    from e3miner import table_activity as ta
+    rows = [{"col0": "", "cols": ["A", "A"]}, {"col0": "2", "cols": ["B", "C"]},
+            {"col0": "", "cols": ["A", "B"]}, {"col0": "4", "cols": ["C", "D"]}]
+    assert ta._assign_examples(rows) == [1, 2, 3, 4]    # anchors 2@1,4@3 -> offset 1
+    assert ta._assign_examples([{"col0": "", "cols": ["A"]}]) == [None]   # no anchor
+    img_act = {"legend": {"DC50": {"A": "DC50 < 10 nM"}},
+               "by_example": {1: {"DC50": "A"}}}
+    results = [{"example": "Example 1"}, {"example": "Example 2"}]
+    assert ta.merge_onto_results(results, img_act) == 1
+    assert results[0]["image_activity"] == {"DC50": "A"}
+    assert results[0]["image_activity_str"] == "A (DC50 < 10 nM)"
+    assert results[0]["image_activity_source"] == "image-ocr"
+    assert "image_activity" not in results[1]
+
+
+def test_table_activity_ocr_grid():
+    """The grid OCR runs end-to-end on a clean synthetic bordered table and returns
+    well-formed rows (first column numeric-or-blank, value cells a single A-E letter
+    or blank). Gated on the optional image deps; exact recognition is not asserted
+    (OCR is best-effort), only that the pipeline produces structured output."""
+    import io
+    import re
+    from e3miner import table_activity as ta
+    if not ta._deps():
+        return
+    from PIL import Image, ImageDraw, ImageFont
+    data = [("Ex", "DC50", "Dmax"), ("1", "A", "A"), ("2", "B", "C"),
+            ("3", "D", "B"), ("4", "A", "C")]
+    cols, rh, W = [0, 200, 400, 600], 64, 600
+    H = rh * len(data)
+    img = Image.new("L", (W, H), 255)
+    dr = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 34)
+    except Exception:
+        font = ImageFont.load_default()
+    for i in range(len(data) + 1):
+        dr.line([(0, i * rh), (W, i * rh)], fill=0, width=3)
+    for x in cols:
+        dr.line([(x, 0), (x, H)], fill=0, width=3)
+    for ri, row in enumerate(data):
+        for ci, t in enumerate(row):
+            dr.text((cols[ci] + 80, ri * rh + 14), t, fill=0, font=font)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    rows = ta.ocr_grade_table(buf.getvalue(), n_value_cols=2)
+    assert len(rows) >= 4                               # header + 4 data rows
+    for r in rows:
+        assert re.fullmatch(r"\d*", r["col0"]) is not None
+        for c in r["cols"]:
+            assert c == "" or (len(c) == 1 and c in "ABCDE")
+
+
 def test_patent_tables_symbol_buckets():
     """SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
     grades, with the = separator optional, and legend units folded to nM."""

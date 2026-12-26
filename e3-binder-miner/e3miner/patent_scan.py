@@ -261,6 +261,21 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
             out["tables"] = {"available": False,
                              "reason": f"{type(e).__name__}: {e}"[:200],
                              "rows": [], "by_example": {}, "images": []}
+    if reconstruct:
+        # image-table activity: patents that print the potency table as an IMAGE
+        # with only the grade legend as prose (e.g. WO2025101942A1). Best-effort OCR
+        # of the grid, flagged image-ocr; never fails the base scan.
+        try:
+            from . import table_activity
+            img_act = table_activity.activity_from_images(http, text)
+            if img_act.get("available"):
+                out["image_activity"] = img_act
+                rc = out.get("reconstruction")
+                if rc and rc.get("results"):
+                    rc["with_image_activity"] = table_activity.merge_onto_results(
+                        rc["results"], img_act)
+        except Exception as e:                          # noqa: BLE001
+            log.warning("image-table activity failed for %s: %s", patent_number, e)
     return out
 
 
