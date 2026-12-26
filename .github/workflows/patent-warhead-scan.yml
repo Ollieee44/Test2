@@ -142,8 +142,10 @@ jobs:
         run: |
           pip install "requests>=2.31"
           if [ "$DO_RECON" = "true" ]; then
+            # openpyxl powers the Excel export (the data-xlsx download); without it
+            # write_xlsx is skipped and that artifact never appears.
             pip install py2opsin "rdkit>=2023.3" \
-              opencv-python-headless pytesseract numpy Pillow
+              opencv-python-headless pytesseract numpy Pillow openpyxl
             sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr || true
           fi
           if ls patents/*.pdf >/dev/null 2>&1; then
