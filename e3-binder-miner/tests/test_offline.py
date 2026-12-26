@@ -1229,6 +1229,25 @@ def test_analyse_exports_e3_binder_properties():
     assert rows[0]["warhead_inchikey"] == a["warhead_inchikey"]
 
 
+def test_html_export_renders_warhead_region():
+    """export_rows carries the region decomposition through, and write_html renders
+    the E3-warhead highlight + per-region property table from it (regression: the
+    regions dict used to be dropped, so the HTML showed no warhead). Gated on RDKit."""
+    import os, tempfile
+    from e3miner import chem, reconstruct as rc
+    if not chem.HAVE_RDKIT:
+        return
+    crbn = "O=C1CCC(N2C(=O)c3cccc(OCCCCCCNC(=O)Cc4ccccc4)c3C2=O)C(=O)N1"
+    a = rc._analyse(crbn)
+    rows = rc.export_rows([("PAT", {"results": [
+        {**a, "example": "Example 1", "smiles": crbn}]})])
+    assert rows[0].get("regions") and rows[0]["regions"].get("warhead")
+    path = os.path.join(tempfile.mkdtemp(), "viewer.html")
+    rc.write_html(rows, path)
+    html = open(path, encoding="utf-8").read()
+    assert 'class="regions"' in html and "E3 warhead" in html
+
+
 def test_decompose_regions_three_way():
     """A degrader partitions into three atom-disjoint regions -- E3 warhead,
     linker and POI ligand -- each with a fragment SMILES and MW/TPSA/etc, and the
