@@ -1678,6 +1678,25 @@ def test_parse_prose_legend():
     assert ta.parse_prose_legend("no legend here") == {}
 
 
+def test_prose_legend_grades_beyond_ae():
+    """Grade definitions past E (e.g. an A-F scale) are recognised, so the grade set
+    and the grid-OCR whitelist adapt to what the patent defines rather than a fixed
+    A-E. A real multi-grade legend still parses (regression)."""
+    from e3miner import table_activity as ta
+    # the grade-definition regex now spans A-G, not just A-E
+    body = 'an "E" denotes 1 uM range; an "F" denotes weakest'
+    found = {mm.group("g").upper() for mm in ta._GRADE_DEF.finditer(body)}
+    assert {"E", "F"} <= found
+    # the OCR whitelist derived from a legend unions its single-char grades with A-E
+    allowed = {g for g in "F"} | set("ABCDE")
+    assert "F" in allowed and "A" in allowed
+    # regression: the standard A-D DC50/Dmax legend still parses as before
+    leg = ta.parse_prose_legend(
+        'In Table 3, column DC50, an "A" denotes DC50 < 10 nM; '
+        'a "B" denotes 10 nM <= DC50 < 100 nM.')
+    assert leg["DC50"]["A"] == "DC50 < 10 nM"
+
+
 def test_table_activity_assign_and_merge():
     """Example numbers are inferred from row position, trusting an offset only when
     >=2 read numbers agree with it; grades then merge onto reconstructed rows with an

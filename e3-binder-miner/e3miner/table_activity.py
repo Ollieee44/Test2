@@ -51,7 +51,7 @@ _COL_SECTION = re.compile(
     re.I | re.S)
 # 'an "A" denotes <desc>' / 'a "B" denotes <desc>' / 'D represents <desc>'
 _GRADE_DEF = re.compile(
-    r"[\"'\u201c\u2018]?(?P<g>[A-E])[\"'\u201d\u2019]?\s+"
+    r"[\"'\u201c\u2018]?(?P<g>[A-G])[\"'\u201d\u2019]?\s+"
     r"(?:denotes?|represents?|indicates?|means?)\s+(?P<desc>[^;.]+)",
     re.I)
 
@@ -125,11 +125,13 @@ def _grid_positions(mask, axis):
     return pos
 
 
-def ocr_grade_table(image_bytes: bytes, n_value_cols: int = 2) -> list[dict]:
+def ocr_grade_table(image_bytes: bytes, n_value_cols: int = 2,
+                    grade_chars: str = "ABCDE") -> list[dict]:
     """OCR a bordered grade grid (first column = example number, the rest single
-    letter grades A-E) into ``[{"col0": "3", "cols": ["B","A"]}, ...]`` for the data
-    rows (header skipped by the caller). Best-effort; returns [] if deps or the grid
-    are missing."""
+    letter grades) into ``[{"col0": "3", "cols": ["B","A"]}, ...]`` for the data rows
+    (header skipped by the caller). ``grade_chars`` is the OCR whitelist for the grade
+    columns -- pass the grades the patent's legend actually defines so tables graded
+    beyond A-E are read. Best-effort; returns [] if deps or the grid are missing."""
     if not _deps():
         return []
     import cv2
@@ -157,7 +159,7 @@ def ocr_grade_table(image_bytes: bytes, n_value_cols: int = 2) -> list[dict]:
                         max(0, xx.min() - 4):xx.max() + 4]
         crop = cv2.copyMakeBorder(crop, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
         crop = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-        wl, psm = ("0123456789", "--psm 8") if kind == "num" else ("ABCDE", "--psm 10")
+        wl, psm = ("0123456789", "--psm 8") if kind == "num" else (grade_chars, "--psm 10")
         t = pytesseract.image_to_string(
             crop, config=f"{psm} -c tessedit_char_whitelist={wl}").strip()
         if kind == "grade":
@@ -212,6 +214,12 @@ def activity_from_images(http, text: str, base="https://www.surechembl.org") -> 
         res["reason"] = "image OCR deps unavailable"
         return res
     metrics = list(legend)                       # column order: as legend lists them
+    # Accept exactly the grades each metric's legend DEFINES (so a table graded A-F,
+    # or one with a 'not-calculated' code, is captured -- not just a fixed A-E), with
+    # A-E as a floor. Single-char keys only, matching the grid OCR.
+    allowed = {m: {g.upper() for g in legend.get(m, {}) if len(g) == 1} | set("ABCDE")
+               for m in metrics}
+    grade_chars = "".join(sorted(set().union(*allowed.values()))) if allowed else "ABCDE"
     by_ex: dict[int, dict] = {}
     for m in _TABLE_IMG.finditer(text):
         # only read a table whose caption region is near a grade legend (degradation
@@ -221,7 +229,8 @@ def activity_from_images(http, text: str, base="https://www.surechembl.org") -> 
             continue
         try:
             r = http.s.get(base + src if src.startswith("/") else src, timeout=60)
-            rows = ocr_grade_table(r.content, n_value_cols=len(metrics))
+            rows = ocr_grade_table(r.content, n_value_cols=len(metrics),
+                                   grade_chars=grade_chars)
         except Exception as e:                   # noqa: BLE001
             log.info("table image OCR failed (%s): %s", src, e)
             continue
@@ -237,7 +246,7 @@ def activity_from_images(http, text: str, base="https://www.surechembl.org") -> 
             for metric, grade in zip(metrics, row["cols"]):
                 # a later table repeats the same compounds at another timepoint;
                 # keep the first table's grade rather than overwrite (setdefault).
-                if grade in {"A", "B", "C", "D", "E"}:
+                if grade in allowed.get(metric, set("ABCDE")):
                     if cell.setdefault(metric, grade) == grade:
                         got += 1
         tnum = int(m.group("num"))
