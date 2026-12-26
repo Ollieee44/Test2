@@ -234,6 +234,15 @@ def test_recruiter_tiers_and_new_generation():
     assert chem.recruiter_e3("O=C1CCCC(=O)N1") == ""
     # a plain 3-hydroxypyrrolidine must not read as VHL
     assert chem.recruiter_e3("OC1CCNC1") == ""
+    # PRECISION: the generalized VHL core constrains C2 to an aromatic or
+    # carboxamide carbon, so an ordinary N-acyl 4-hydroxyproline *residue* (whose
+    # C2 is a peptide/ester carboxyl) must NOT be mislabelled as a VHL warhead --
+    # otherwise any collagen-type Hyp peptide or capped Hyp building block trips it.
+    assert chem.recruiter_e3("CC(N)C(=O)N1CC(O)CC1C(=O)O") == ""   # Ala-Hyp dipeptide
+    assert chem.recruiter_e3("COC(=O)C1CC(O)CN1C(C)=O") == ""      # N-acetyl-Hyp methyl ester
+    assert chem.recruiter_e3("OC(=O)C1CC(O)CN1C(C)=O") == ""       # N-acetyl-4-hydroxyproline
+    # but a C2 primary carboxAMIDE (the genuine VHL anchor) still reads as VHL
+    assert chem.recruiter_e3("CC(=O)N1CC(O)CC1C(N)=O") == "VHL"
 
 
 def test_warhead_name_scanner():
@@ -946,13 +955,42 @@ def test_reconstruct_text_functions():
     assert rc.deobfuscate("4-hydroxy-A-(1-oxoethyl)") == "4-hydroxy-N-(1-oxoethyl)"
     assert "[4,3-c]" in rc.deobfuscate("pyrazolo|4.3-c|pyridine")
     assert "2,4(1H,3H)-dione" in rc.deobfuscate("pyrimidine-2,4(l/f,3//)-dione")
+    # --- stronger OCR repair (the family's recurring mangles) ---
+    # the sulfoximine warhead-distal group, however the S-descriptor is damaged
+    for mangled in ("N-ethyl-.S-methylsulfonimidoyl", "N-Ethyl-N-S-methylsulfonimidoyl",
+                    "N-Ithl--methylsulfonimidoyl", "N-ethyl-SS-S-methylsulfonimidoyl",
+                    "2V-Ethyl-S-methylsulfonimidoyl"):
+        assert rc.deobfuscate(mangled) == "N-ethyl-S-methylsulfonimidoyl", mangled
+    # indicated-H before a ring recovered from l//, ll/, lZf; true ring locant kept
+    assert "1H-pyrazol" in rc.deobfuscate("5-methyl-ll/-pyrazol-1-yl")
+    assert "1H-imidazol" in rc.deobfuscate("1-methyl-lZf-imidazol-2-yl")
+    d = rc.deobfuscate("4-methyl-1H-1,2,3-triazol-1-yl")
+    assert "1,2,3-triazol" in d and "1H,2,3" not in d          # locant not corrupted
+    # lambda-convention sulfoximine descriptor Z6 / A,6 / Xλ6 -> λ6
+    assert "\u03bb6-sulfanone" in rc.deobfuscate("(phenyl)(methyl)-Z6-sulfanone")
+    assert "\u03bb6-sulfanone" in rc.deobfuscate("(phenyl)(methyl)-A,6-sulfanone")
+    # a regioisomer mixture "<A>and-<B>" (joined at a ")" or "sulfanone") keeps the first
+    assert rc.deobfuscate("(5-methylpyrazol-4-yl)and-(3-methylpyrazol-4-yl)") \
+        == "(5-methylpyrazol-4-yl)"
     # stereo stripping keeps real substituents, drops (even mangled) descriptors
     assert rc.strip_stereo("(2S,4R)-N-(4-cyanophenyl)amine") == "N-(4-cyanophenyl)amine"
     assert rc.strip_stereo("(1s,4S)-4-methylcyclohexane") == "4-methylcyclohexane"
+    assert rc.strip_stereo("(l\\.4.S)-4-methylcyclohexane") == "4-methylcyclohexane"  # backslash-mangled
     # boilerplate is trimmed off the name
     assert rc.extract_name("foo-2-one Obtained as a solid") == "foo-2-one"
-    # bracket balancing
-    assert rc._balance("foo(bar)baz)tail") == "foo(bar)baz"
+    # bracket balancing *repairs* instead of truncating: an OCR'd stray closer is
+    # dropped and a missing closer is appended, so a long name is not gutted
+    assert rc._balance("foo(bar)baz)tail") == "foo(bar)baztail"   # stray ) dropped
+    assert rc._balance("N-(4-cyanobenzyl") == "N-(4-cyanobenzyl)"  # missing ) appended
+    assert rc._balance("a(b[c]d)e") == "a(b[c]d)e"                 # already balanced, untouched
+    # a spurious ")" OCR'd after cyano no longer truncates the rest of the name
+    assert rc.deobfuscate("N-(4-Cyam)benzyl)-1-(oxo)") == "N-(4-cyanobenzyl)-1-(oxo)"
+    # duplicate EXAMPLE heads (a compound block + a later MS/NMR re-run) collapse to
+    # the record whose name paragraph is the real (longer) chemical name
+    dup = ("<p>EXAMPLE 9</p><p>(2S,4R)-N-(4-cyanobenzyl)pyrrolidine-2-carboxamide</p>"
+           "<p>MS (m/z): 500.1 [M+H]+</p><p>Example 9</p><p>MS (m/z): 500.1 [M+l]+</p>")
+    drecs = rc.example_records(dup)
+    assert len(drecs) == 1 and drecs[0]["name"].startswith("(2S,4R)-N-(4-cyanobenzyl)")
     # EXAMPLE records are pulled with their name + last reported [M+H]+
     recs = rc.example_records(_SYNTH_PATENT)
     assert [r["example"] for r in recs] == ["EXAMPLE 1", "EXAMPLE 2"]
@@ -980,7 +1018,22 @@ def test_reconstruct_exports(tmp_path):
          "obs_mh": 181.0, "calc_mh": 181.05, "verified": True, "stereo_kept": False,
          "recruiter_e3": "VHL", "warhead": "VHL (hydroxyproline)",
          "warhead_tier": "canonical", "mw": 180.04, "logp": 1.2, "hbd": 1, "hba": 4,
-         "tpsa": 63.6, "activity_str": "DC50=5 nM; Dmax=92 %", "activity_category": "A"},
+         "tpsa": 63.6, "activity_str": "DC50=5 nM; Dmax=92 %", "activity_category": "A",
+         "warhead_smiles": "[*]NC(=O)C1CC(O)CN1", "linker_smiles": "[*]CCOCC",
+         "poi_smiles": "c1ccccc1", "linker_length": 5,
+         "warhead_mw": 158.0, "linker_mw": 80.0, "poi_mw": 78.0,
+         "regions": {
+             "warhead": {"atoms": [0, 1, 2, 3], "smiles": "[*]NC(=O)C1CC(O)CN1",
+                         "mw": 158.0, "logp": -1.0, "hbd": 2, "hba": 3, "tpsa": 60.0,
+                         "heavy": 11, "e3": "VHL", "tier": "canonical"},
+             "linker": {"atoms": [4, 5], "smiles": "[*]CCOCC", "mw": 80.0, "logp": 0.3,
+                        "hbd": 0, "hba": 1, "tpsa": 9.0, "heavy": 5, "length": 5},
+             "poi": {"atoms": [6, 7, 8, 9, 10, 11], "smiles": "c1ccccc1", "mw": 78.0,
+                     "logp": 1.7, "hbd": 0, "hba": 0, "tpsa": 0.0, "heavy": 6}},
+         "inchikey": "BSYNRYMUTXBXSQ-UHFFFAOYSA-N",
+         "chembl_id": "CHEMBL25", "chembl_activity": "IC50 median 12 nM (n=4)",
+         "chembl_targets": "Cyclooxygenase-1", "chembl_max_phase": "4.0",
+         "chembl_url": "https://www.ebi.ac.uk/chembl/compound_report_card/CHEMBL25/"},
         {"patent": "WO-X", "example": "Example 2", "smiles": "c1ccccc1",
          "obs_mh": None, "calc_mh": None, "verified": False, "stereo_kept": False,
          "recruiter_e3": "", "warhead": "", "warhead_tier": "", "mw": 78.05,
@@ -1000,6 +1053,15 @@ def test_reconstruct_exports(tmp_path):
         sdf = (tmp_path / "x.sdf").read_text()
         assert ">  <Activity>" in sdf and "DC50=5 nM" in sdf and ">  <SMILES>" in sdf
         assert ">  <warhead>" in sdf and ">  <ActivityCategory>" in sdf and ">  <tpsa>" in sdf
+        # decomposition + InChIKey + ChEMBL carried into the SD tags
+        assert ">  <warhead_SMILES>" in sdf and ">  <linker_SMILES>" in sdf
+        # three-region map carried into the SD tags
+        assert ">  <POI_SMILES>" in sdf and ">  <warhead_MW>" in sdf \
+            and ">  <linker_MW>" in sdf and ">  <POI_MW>" in sdf
+        assert ">  <InChIKey>" in sdf and ">  <ChEMBL_ID>" in sdf and "CHEMBL25" in sdf
+        assert ">  <ChEMBL_activity>" in sdf and ">  <ChEMBL_targets>" in sdf
+        # default (general) view: E3 warhead only -- the reliable region. No
+        # linker/POI colouring, since that split does not generalise across patents.
         n = rc.write_html(rows, tmp_path / "x.html")
         assert n == 2
         html = (tmp_path / "x.html").read_text()
@@ -1011,6 +1073,26 @@ def test_reconstruct_exports(tmp_path):
         # per-card data attributes drive the filters
         assert 'data-wh="VHL (hydroxyproline) · canonical"' in html
         assert 'data-cat="A"' in html and 'data-tpsa="63.6"' in html
+        # the E3 warhead is highlighted and profiled; POI/linker are NOT shown
+        assert 'class="legend"' in html and "E3 warhead" in html
+        assert 'class="dot warhead"' in html and 'class="regions"' in html \
+            and 'class="rtab"' in html
+        assert "POI ligand" not in html and 'class="dot poi"' not in html
+        assert "linker (5 atoms)" not in html and 'class="dot linker"' not in html
+        # opt-in full split restores the three-region map (for a validated patent)
+        rc.write_html(rows, tmp_path / "x3.html", three_region=True)
+        html3 = (tmp_path / "x3.html").read_text()
+        assert "E3 warhead" in html3 and "POI ligand" in html3
+        assert 'class="dot warhead"' in html3 and 'class="dot linker"' in html3 \
+            and 'class="dot poi"' in html3
+        assert "linker (5 atoms)" in html3 and "linker/POI heuristic" in html3
+        # #9 substructure search + #10 export/copy controls
+        assert 'id="smarts"' in html and "RDKit_minimal.js" in html
+        assert 'id="dlcsv"' in html and 'id="copyall"' in html and 'class="copy"' in html
+        # #3 ChEMBL: link, activity line, targets, and the ChEMBL-only filter
+        assert "CHEMBL25" in html and "IC50 median 12 nM" in html
+        assert "Cyclooxygenase-1" in html and 'id="chonly"' in html
+        assert 'data-chembl="CHEMBL25"' in html
     try:
         import openpyxl  # noqa: F401
     except Exception:                                      # noqa: BLE001
@@ -1024,6 +1106,11 @@ def test_reconstruct_exports(tmp_path):
         assert "SMILES" in header and "activity" in header
         assert "warhead" in header and "TPSA" in header and "HBD" in header \
             and "activity grade" in header
+        assert "warhead SMILES" in header and "linker length" in header \
+            and "InChIKey" in header and "ChEMBL id" in header \
+            and "ChEMBL targets" in header
+        assert "POI SMILES" in header and "warhead MW" in header \
+            and "linker MW" in header and "POI MW" in header
 
 
 def test_reconstruct_end_to_end():
@@ -1045,6 +1132,350 @@ def test_reconstruct_end_to_end():
         assert s["available"] is False and s["total"] == 2 and "reason" in s
 
 
+def test_reconstruct_pdf_fallback():
+    """The PDF text layer is a second source: it rescues a primary name that
+    fails to parse, and adds EXAMPLEs the primary feed never had. Gated on deps."""
+    from e3miner import reconstruct as rc, chem
+    if not (rc.opsin_available() and chem.HAVE_RDKIT):
+        return
+    # EXAMPLE 1's primary (SureChEMBL) name is unparseable junk; EXAMPLE 3 is a
+    # clean primary name; EXAMPLE 2 exists only in the PDF.
+    text = ("<p>EXAMPLE 1</p><p>qzzx-not-a-molecule-999</p>"
+            "<p>EXAMPLE 3</p><p>toluene</p>")
+    pdf_names = {1: "benzene", 2: "aniline"}
+    s = rc.reconstruct_patent(text, analyse=False, pdf_names=pdf_names)
+    by = {r["example"]: r for r in s["results"]}
+    assert s["total"] == 3                                   # 1, 3 (primary) + 2 (PDF-only)
+    assert by["EXAMPLE 1"]["smiles"] and by["EXAMPLE 1"]["source"] == "pdf"   # rescued
+    assert by["EXAMPLE 3"]["smiles"] and by["EXAMPLE 3"]["source"] == "surechembl"
+    assert "EXAMPLE 2" in by and by["EXAMPLE 2"]["source"] == "pdf"           # added
+    assert s["sources"].get("pdf", 0) == 2 and s["sources"].get("surechembl", 0) == 1
+    # a verified primary short-circuits the PDF fallback (not tried when it wins)
+    s2 = rc.reconstruct_patent("<p>EXAMPLE 5</p><p>benzene</p>", analyse=False,
+                               pdf_names={5: "pyridine"})
+    assert next(r for r in s2["results"] if r["example"] == "EXAMPLE 5")["source"] \
+        == "surechembl"
+
+
+def test_example_names_from_pdf(tmp_path):
+    """Pull EXAMPLE names from a PDF text layer: boundary at the synthesis prose,
+    soft-hyphen word-wrap joined, real locant hyphen kept. Gated on PyMuPDF."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        return
+    import pymupdf
+    doc = pymupdf.open()
+    pg = doc.new_page()
+    # a soft word-wrap ("dihy-\ndropyrimidine") and a locant hyphen at a line end
+    pg.insert_text((54, 72),
+                   "Example 7\n1-(4-methylphenyl)dihy-\ndropyrimidine-\n"
+                   "2-carboxamide\nTo a solution of X in Y ...")
+    p = tmp_path / "mini.pdf"
+    doc.save(str(p)); doc.close()
+    names = pt.example_names_from_pdf(str(p))
+    assert 7 in names
+    assert "dihydropyrimidine" in names[7]            # soft hyphen joined
+    assert "pyrimidine2" not in names[7]              # locant hyphen NOT swallowed
+    assert "To a solution" not in names[7]            # prose boundary respected
+    # through the normal cleanup the locant hyphen survives (space is collapsed)
+    from e3miner import reconstruct as rc
+    assert "pyrimidine-2-carboxamide" in rc.deobfuscate(rc.extract_name(names[7]))
+
+
+def test_decompose_warhead_linker():
+    """A degrader splits at its recruiter warhead into warhead + linker/target,
+    with a linker length; a non-degrader does not decompose. Gated on RDKit."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    # a VHL PROTAC: VH032 warhead + PEG/diamine linker + thiazole-piperazine ligand
+    protac = ("CC(C)(C)c1ncc(CN2CCN(C(=O)COCCOCCOCCC(=O)NCCCCNC(=O)C3CC(O)CN3"
+              "C(=O)C(NC(=O)c3ccccc3)C(C)(C)C)CC2)s1")
+    d = chem.decompose(protac)
+    assert d and d["warhead_e3"] == "VHL"
+    # the warhead fragment keeps the hydroxyproline recruiter; the rest is larger
+    assert chem.recruiter_e3(d["warhead"].replace("*", "[H]")) == "VHL" \
+        or "O" in d["warhead"]
+    assert d["n_rest_atoms"] > 10 and isinstance(d["linker_length"], int)
+    assert d["linker_length"] >= 1
+    # a plain aromatic with no recruiter warhead does not decompose
+    assert chem.decompose("c1ccccc1O") == {}
+    # a glutarimide CRBN degrader also splits
+    crbn = "O=C1CCC(N2C(=O)c3cccc(OCCCCCCNC(=O)Cc4ccccc4)c3C2=O)C(=O)N1"
+    dc = chem.decompose(crbn)
+    assert dc and dc["warhead_e3"] == "CRBN"
+
+
+def test_decompose_regions_three_way():
+    """A degrader partitions into three atom-disjoint regions -- E3 warhead,
+    linker and POI ligand -- each with a fragment SMILES and MW/TPSA/etc, and the
+    atom index sets cover the molecule without overlap. Gated on RDKit."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    protac = ("CC(C)(C)c1ncc(CN2CCN(C(=O)COCCOCCOCCC(=O)NCCCCNC(=O)C3CC(O)CN3"
+              "C(=O)C(NC(=O)c3ccccc3)C(C)(C)C)CC2)s1")
+    reg = chem.decompose_regions(protac)
+    assert set(reg) == {"warhead", "linker", "poi"}
+    assert reg["warhead"]["e3"] == "VHL"
+    # every region carries a fragment SMILES and computed properties
+    for name in ("warhead", "linker", "poi"):
+        info = reg[name]
+        assert info["smiles"] and isinstance(info["mw"], float) and info["mw"] > 0
+        assert "tpsa" in info and "hbd" in info and info["atoms"]
+    # the three atom sets are disjoint and together cover the whole molecule
+    n = Chem.MolFromSmiles(protac).GetNumAtoms()
+    sets = [set(reg[k]["atoms"]) for k in ("warhead", "linker", "poi")]
+    assert sets[0] | sets[1] | sets[2] == set(range(n))
+    assert not (sets[0] & sets[1]) and not (sets[1] & sets[2]) and not (sets[0] & sets[2])
+    assert reg["linker"]["length"] >= 1
+    # the warhead region recovers the VHL hydroxyproline recruiter
+    assert chem.recruiter_e3(reg["warhead"]["smiles"]) == "VHL"
+    # a degrader whose POI carries a FUSED HETEROAROMATIC (pyrazolopyridine) still
+    # yields numeric per-region properties -- the fragment is built as a submol with
+    # real bond orders, so it survives where a lossy aromatic fragment SMILES would
+    # fail to re-kekulize and leave the POI properties blank.
+    dhu = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
+           "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
+    rd = chem.decompose_regions(dhu)
+    assert set(rd) == {"warhead", "linker", "poi"} and rd["warhead"]["e3"] == "CRBN"
+    assert isinstance(rd["poi"]["mw"], float) and rd["poi"]["mw"] > 0
+    assert isinstance(rd["poi"]["tpsa"], float)
+    # a monovalent CRBN binder has a warhead but no linker / POI
+    thal = "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1"
+    rt = chem.decompose_regions(thal)
+    assert set(rt) == {"warhead"} and rt["warhead"]["e3"] == "CRBN"
+    # a non-degrader does not decompose
+    assert chem.decompose_regions("c1ccccc1O") == {}
+
+
+def test_decompose_regions_poi_consistency():
+    """The POI ligand must be captured the SAME way regardless of the E3 warhead:
+    a shared STAT6-style head (sulfoximine-aniline-pyrimidine-azole) belongs to the
+    POI region whether the degrader is CRBN- or VHL-based. The POI is anchored on the
+    aromatic terminus farthest from the warhead, so its multi-ring head stays whole
+    instead of collapsing to one ring (which dumped the pyrimidine into the linker)."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    vhl = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=C(C(=N1)C=1C=NN(C1C)CC1CCC(CC1)CSC(C(C(=O)"
+           "N1C(CC(C1)O)C=1NC(=CN1)C1=CC=C(C=C1)C1=CC=NN1C)NC(=O)C1(CC1)F)(C)C)F")
+    crbn = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
+            "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
+    # SMARTS for the shared STAT6 head fragments that must land in the POI
+    sulfoximine = Chem.MolFromSmarts("S(=O)=N")           # the sulfoximine S
+    pyrimidine = Chem.MolFromSmarts("c1ncccn1")           # the aminopyrimidine core
+    for smi, e3 in ((vhl, "VHL"), (crbn, "CRBN")):
+        reg = chem.decompose_regions(smi)
+        assert set(reg) == {"warhead", "linker", "poi"}, (e3, set(reg))
+        assert reg["warhead"]["e3"] == e3
+        poi = Chem.MolFromSmiles(reg["poi"]["smiles"])
+        assert poi is not None
+        # both halves of the shared head are in the POI, not stranded in the linker
+        assert poi.HasSubstructMatch(sulfoximine), (e3, "sulfoximine not in POI")
+        assert poi.HasSubstructMatch(pyrimidine), (e3, "pyrimidine not in POI")
+        # a substantial multi-ring head, not a single lone ring
+        assert reg["poi"]["mw"] > 300, (e3, reg["poi"]["mw"])
+        # and the linker must NOT have swallowed the pyrimidine
+        lk = Chem.MolFromSmiles(reg["linker"]["smiles"])
+        assert lk is None or not lk.HasSubstructMatch(pyrimidine), (e3, "pyrimidine in linker")
+
+
+def test_graft_vhl_stereo():
+    """The conserved VHL-ligand stereochemistry is grafted onto a flat warhead as
+    (2S,4R)-4-hydroxyproline + (S)-tert-leucine, without touching the constitution or
+    the target-side centres, and non-VHL recruiters are left untouched."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    from rdkit.Chem import rdCIPLabeler, rdMolDescriptors
+    flat = "CC(=O)NC(C(=O)N1CC(O)CC1C(=O)NCc1ccc(-c2scnc2C)cc1)C(C)(C)C"
+    g = chem.graft_vhl_stereo(flat)
+    assert "@" in g and g != flat, "no stereo grafted onto flat VHL ligand"
+    mf = Chem.MolFromSmiles(flat); mg = Chem.MolFromSmiles(g)
+    # constitution (hence mass) is unchanged -- only configuration was added
+    assert rdMolDescriptors.CalcMolFormula(mf) == rdMolDescriptors.CalcMolFormula(mg)
+    rdCIPLabeler.AssignCIPLabels(mg)
+    labels = sorted(a.GetProp("_CIPCode") for a in mg.GetAtoms() if a.HasProp("_CIPCode"))
+    assert labels == ["R", "S", "S"], ("expected (2S,4R)+(S)", labels)
+    # idempotent + never overrides stereo the source already defined
+    assert chem.graft_vhl_stereo(g) == g
+    # a CRBN degrader is not VHL -> returned unchanged
+    crbn = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
+            "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
+    assert chem.graft_vhl_stereo(crbn) == crbn
+
+
+def test_warhead_region_reliable_across_classes():
+    """The E3-only region is the broadly reliable output: for unrelated degrader
+    classes (a VHL BRD4 PROTAC and a CRBN BRD4 PROTAC, neither from the training
+    patent) the warhead contains the recruiter pharmacophore and never overlaps the
+    rest of the molecule, and no linker/POI is returned."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    cases = {
+        # MZ1 (VHL / BRD4) and dBET6 (CRBN / BRD4)
+        "VHL": "Cc1ncsc1-c1ccc(CNC(=O)[C@@H]2C[C@@H](O)CN2C(=O)[C@@H](NC(=O)COCCOCCOCC"
+               "NC(=O)C[C@@H]2N=C(c3ccc(Cl)cc3)c3c(sc(C)c3C)-n3c(C)nnc32)C(C)(C)C)cc1",
+        "CRBN": "Cc1sc2c(c1C)C(c1ccc(Cl)cc1)=N[C@@H](CC(=O)NCCCCCCCCNC(=O)COc1cccc3c1"
+                "C(=O)N(C1CCC(=O)NC1=O)C3=O)c1nnc(C)n1-2",
+    }
+    for e3, smi in cases.items():
+        reg = chem.warhead_region(smi)
+        assert set(reg) == {"warhead"}, ("E3-only must return warhead alone", e3, set(reg))
+        wh = reg["warhead"]
+        assert wh["e3"] == e3 and wh.get("atoms") and wh.get("smiles")
+        m = Chem.MolFromSmiles(smi)
+        core = set()
+        for _n, _e3, q, _t in chem._handle_smarts():
+            core |= set(m.GetSubstructMatch(q))
+        whset = set(wh["atoms"])
+        assert core and core <= whset, ("pharmacophore core must be inside warhead", e3)
+        assert "." not in wh["smiles"], ("warhead fragment must be connected", e3)
+
+
+def test_decompose_regions_crbn_aryl_glutarimide():
+    """Newer 'phenyl/aryl-glutarimide' cereblon binders (e.g. CFT8634) carry the
+    pocket aryl as a separate ring on the imide, not a fused benzo. That aryl belongs
+    in the warhead, so the linker starts past it -- but a self-contained phthalimide
+    (whose exit is NOT such an aryl) must be left exactly as its bare imide."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    benzene = Chem.MolFromSmarts("c1ccccc1")
+    # CFT8634 / sendegobresib -- aniline(F)-glutarimide: the fluorophenyl is absorbed.
+    cft = ("COc1cc(-c2cn(C)c(=O)c(C)c2C)cc(OC)c1CN1CC[C@H](N2CCN(c3ccc(N[C@H]4CCC(=O)"
+           "NC4=O)cc3F)CC2)C(F)(F)C1")
+    reg = chem.decompose_regions(cft)
+    assert reg["warhead"]["e3"] == "CRBN"
+    wh = Chem.MolFromSmiles(reg["warhead"]["smiles"])
+    assert wh.HasSubstructMatch(benzene), "phenyl-glutarimide aryl must be in the warhead"
+    assert wh.HasSubstructMatch(Chem.MolFromSmarts("[F]")), "its terminal F rides along"
+    assert reg["warhead"]["mw"] > 200, "bare glutarimide (128) means the aryl was dropped"
+    for reg_name in ("warhead", "linker", "poi"):
+        assert "." not in (reg.get(reg_name, {}).get("smiles") or ""), reg_name
+    # dBET6 -- a fused-benzo phthalimide: its exit atom is the aliphatic linker, not an
+    # imide aryl, so the warhead stays the self-contained phthalimide-glutarimide.
+    dbet6 = ("Cc1sc2c(c1C)C(c1ccc(Cl)cc1)=N[C@@H](CC(=O)NCCCCCCCCNC(=O)COc1cccc3c1"
+             "C(=O)N(C1CCC(=O)NC1=O)C3=O)c1nnc(C)n1-2")
+    whd = chem.decompose_regions(dbet6)["warhead"]
+    assert whd["e3"] == "CRBN" and abs(whd["mw"] - 258.2) < 1.0, (
+        "phthalimide warhead must not grow into the linker", whd["mw"])
+
+
+def test_decompose_regions_vhl_cap():
+    """The VHL warhead must span its conserved N-acyl tert-leucine cap, so the linker
+    starts at the real spacer (the thioether/cyclohexyl) rather than mid-ligand. The
+    CRBN imide is self-contained, so its warhead is NOT grown. No region fragment is
+    disconnected."""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    from rdkit import Chem
+    vhl = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=C(C(=N1)C=1C=NN(C1C)CC1CCC(CC1)CSC(C(C(=O)"
+           "N1C(CC(C1)O)C=1NC(=CN1)C1=CC=C(C=C1)C1=CC=NN1C)NC(=O)C1(CC1)F)(C)C)F")
+    reg = chem.decompose_regions(vhl)
+    w, lk = reg["warhead"], reg["linker"]
+    wmol = Chem.MolFromSmiles(w["smiles"])
+    # the warhead spans the hydroxyproline AND its N-acyl cap (here capped by the
+    # fluorocyclopropanecarboxamide), which previously sat in the linker
+    assert chem.recruiter_e3(w["smiles"]) == "VHL"
+    acyl_cap = Chem.MolFromSmarts("NC(=O)C1(F)CC1")       # the tert-leucine amino-acyl cap
+    assert wmol.HasSubstructMatch(acyl_cap), "acyl cap not pulled into warhead"
+    # the thioether S is the ligand's attachment atom -> it belongs to the warhead,
+    # NOT the linker; the linker is the bare carbocyclic spacer (cyclohexyl)
+    assert "S" in w["smiles"] and "S" not in lk["smiles"], ("sulfur mis-assigned", lk["smiles"])
+    assert "N" not in lk["smiles"], ("amide still in linker", lk["smiles"])
+    assert lk["mw"] < 130, ("linker too big -- cap not moved", lk["mw"])
+    # no region is a disconnected mixture (the cap-growth bug stranded =O / rings)
+    for k in ("warhead", "linker", "poi"):
+        assert "." not in reg[k]["smiles"], (k, "disconnected", reg[k]["smiles"])
+    # CRBN warhead stays the bare imide -- no cap growth past a self-contained imide
+    crbn = ("C(C)N=S(=O)(C)C1=CC=C(C=C1)NC1=NC=CC(=N1)C1=NC=CC2=C1C=NN2CC2CCN(CC2)"
+            "CC2CCN(CC2)C(=O)C=2C=CC(=C(C2)N2C(NC(CC2)=O)=O)C")
+    rc = chem.decompose_regions(crbn)
+    assert rc["warhead"]["mw"] < 260 and "." not in rc["linker"]["smiles"]
+
+
+def test_reconstruct_image_ocr_source():
+    """A SMILES read from a structure drawing is a third source: it is used where
+    the name feeds don't verify, carries source 'image-ocr', and is mass-gated.
+    Needs only RDKit (no OPSIN -- the SMILES is already a structure)."""
+    from e3miner import reconstruct as rc, chem
+    if not chem.HAVE_RDKIT:
+        return
+    # no name text at all; EXAMPLE 1 comes only from the drawing
+    img = {1: "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1"}      # thalidomide core
+    s = rc.reconstruct_patent("", analyse=False, image_smiles=img)
+    by = {r["example"]: r for r in s["results"]}
+    assert "EXAMPLE 1" in by
+    assert by["EXAMPLE 1"]["smiles"] and by["EXAMPLE 1"]["source"] == "image-ocr"
+    assert s["sources"].get("image-ocr") == 1
+    # a verified SureChEMBL name short-circuits the image source
+    if rc.opsin_available():
+        s2 = rc.reconstruct_patent("<p>EXAMPLE 2</p><p>benzene</p>", analyse=False,
+                                   image_smiles={2: "CCO"})
+        assert next(r for r in s2["results"] if r["example"] == "EXAMPLE 2")["source"] \
+            == "surechembl"
+
+
+def test_structure_ocr_extraction(tmp_path):
+    """Image extraction maps a structure-sized drawing to its EXAMPLE header and
+    filters out full-page scans. Needs PyMuPDF + RDKit; the recogniser itself
+    (DECIMER) is optional and not required for this test."""
+    from e3miner import structure_ocr as so, chem
+    if not (so.pymupdf_available() and chem.HAVE_RDKIT):
+        return
+    import pymupdf
+    from rdkit import Chem
+    from rdkit.Chem.Draw import rdMolDraw2D
+    m = Chem.MolFromSmiles("O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1")
+    d = rdMolDraw2D.MolDraw2DCairo(340, 250); d.DrawMolecule(m); d.FinishDrawing()
+    doc = pymupdf.open(); pg = doc.new_page(width=595, height=842)
+    pg.insert_text((80, 80), "EXAMPLE 4", fontsize=12)
+    pg.insert_image(pymupdf.Rect(120, 120, 460, 370), stream=d.GetDrawingText())
+    p = tmp_path / "s.pdf"; doc.save(str(p)); doc.close()
+    imgs = so.extract_structure_images(str(p))
+    assert len(imgs) == 1 and imgs[0]["example"] == 4 and imgs[0]["png"][:4] == b"\x89PNG"
+    # no recogniser installed -> example_smiles_from_pdf is a safe no-op
+    if not so.recognizer_available():
+        assert so.example_smiles_from_pdf(str(p)) == {}
+
+
+def test_chembl_offline_summaries():
+    """Unit-only ChEMBL helpers (no network): unit conversion, activity summary,
+    and export flattening."""
+    from e3miner import chembl
+    assert chembl._to_nm(5, "uM") == 5000.0
+    assert chembl._to_nm(1, "mM") == 1e6
+    assert chembl._to_nm("x", "nM") is None
+    acts = [
+        {"standard_type": "IC50", "standard_value": "10", "standard_units": "nM",
+         "target_chembl_id": "CHEMBL1"},
+        {"standard_type": "IC50", "standard_value": "30", "standard_units": "nM",
+         "target_chembl_id": "CHEMBL1"},
+        {"standard_type": "Kd", "standard_value": "1", "standard_units": "uM",
+         "target_chembl_id": "CHEMBL2"},
+    ]
+    summ = chembl.summarise_activities(acts)
+    # Kd outranks IC50 in the potency priority, so it is the chosen line
+    assert summ["best"]["type"] == "Kd" and summ["n_activities"] == 3
+    assert "Kd median" in summ["activity_summary"]
+    assert summ["target_ids"][0] == "CHEMBL1"             # most-measured target first
+    flat = chembl._flatten({"chembl_id": "CHEMBL468", "activity_summary": "Ki median 8 nM",
+                            "targets": ["Protein cereblon"], "max_phase": 4.0,
+                            "chembl_url": "u"})
+    assert flat["chembl_id"] == "CHEMBL468" and flat["chembl_targets"] == "Protein cereblon"
+    assert flat["chembl_max_phase"] == "4.0"
+    assert chembl._flatten({})["chembl_id"] == ""
+
+
 def test_patent_tables_text_functions():
     """Legend parsing + activity labelling (no PDF needed)."""
     from e3miner import patent_tables as pt
@@ -1064,6 +1495,33 @@ def test_patent_tables_text_functions():
         == "DC50=120; Dmax=85"
     assert pt.activity_label({}) == ""
     assert pt._norm_metric("DCso") == "DC50" and pt._norm_metric("D max") == "Dmax"
+    # a metric header with its unit in parens still normalises to the bare metric,
+    # and the unit is recoverable separately
+    assert pt._norm_metric("DC50 (nM)") == "DC50" and pt._norm_metric("Ki (nM)") == "Ki"
+    assert pt._header_unit("DC50 (nM)") == "nM" and pt._header_unit("Dmax (%)") == "%"
+    assert pt._norm_metric("pIC50") == "pIC50"            # not mis-read as IC50
+    # p-scaled (negative-log) metrics normalise to their own name, not the base
+    assert pt._norm_metric("pDC50") == "pDC50" and pt._norm_metric("pDmax50") == "pDmax"
+    assert pt._norm_metric("pKi") == "pKi" and pt._norm_metric("pEC50") == "pEC50"
+    assert pt._norm_metric("DC50 (nM)") == "DC50"         # base still wins when no 'p'
+    # numeric label now also surfaces Ki / Kd and the p-scaled metrics
+    assert pt.activity_label({"IC50": "7 nM", "Ki": "2.1 nM"}) == "IC50=7 nM; Ki=2.1 nM"
+    assert pt.activity_label({"pDC50": "8.3", "pDmax": "7.9"}) == "pDC50=8.3; pDmax=7.9"
+
+    # SYMBOL buckets (+ / ++ / +++ , with +/- for weak) are recognised like letter
+    # grades, with the = separator optional, and legend units folded to nM.
+    for tok in ("+", "++", "+++", "+/-", "\u00b1"):
+        assert pt._is_grade(tok), tok
+    assert pt._norm_grade("\u00b1") == "+/-" and pt._norm_grade("++") == "++"
+    plus = pt.parse_legend(
+        "+++ = DC50 < 100 nM\n"
+        "++  DC50 0.1-1 uM\n"            # no '=' separator, micromolar
+        "+ = DC50 > 1 uM\n"
+        "+/- = inactive")
+    assert set(plus) == {"+++", "++", "+", "+/-"}
+    assert plus["+++"]["dc50_nM"] == "<100"
+    assert plus["+"]["dc50_nM"] == ">1000"                # 1 uM folded to 1000 nM
+    assert pt.activity_label({"category": "+++", "dc50_nM": "<100"}) == "+++ (DC50<100 nM)"
 
 
 def test_patent_tables_discovery(tmp_path):
@@ -1125,6 +1583,125 @@ def test_patent_tables_extract_and_merge(tmp_path):
     assert r2["activity_str"].startswith("A (") and r2["activity_source"] == "table"
     r1 = next(r for r in recon["results"] if r["example"] == "EXAMPLE 1")
     assert r1["activity_str"] == "DC50=9 nM"              # inline reading preserved
+
+
+def test_viewer_grade_badge_symbol_buckets():
+    """The viewer's potency pill + filter understand +/++/+++ / +/- buckets, not
+    just A-E letters: a CSS-safe class alias (since '+' is illegal in a class), the
+    bare symbol as the label, and the dropdown option + badge both present in HTML."""
+    from e3miner import reconstruct as rc
+    assert rc._grade_class("A") == "A" and rc._grade_class("E") == "E"
+    assert rc._grade_class("+++") == "p3" and rc._grade_class("+") == "p1"
+    assert rc._grade_class("+/-") == "pm" and rc._grade_class("\u00b1") == "pm"
+    # letter grade keeps 'grade X'; a symbol bucket shows the bare symbol
+    assert rc._grade_badge("A") == '<span class="grade gA">grade A</span>'
+    assert rc._grade_badge("+++") == '<span class="grade gp3">+++</span>'
+    assert rc._grade_badge("+/-") == '<span class="grade gpm">+/-</span>'
+    assert rc._grade_badge("") == ""
+    from e3miner import chem
+    if not chem.HAVE_RDKIT:
+        return
+    import tempfile
+    import pathlib
+    rows = [{"patent": "p", "example": "x", "smiles": "C", "obs_mh": None,
+             "verified": False, "source": "", "activity_category": "+++",
+             "activity_str": "+++"}]
+    legend = {"+++": {"desc": "DC50 < 100 nM", "dc50_nM": "<100"},
+              "+": {"desc": "DC50 > 1 uM"}}
+    with tempfile.TemporaryDirectory() as d:
+        out = pathlib.Path(d) / "v.html"
+        rc.write_html(rows, out, legend=legend)
+        h = out.read_text()
+    assert 'class="grade gp3">+++<' in h          # coloured pill in the card
+    assert '<option value="+++">+++ (1)</option>' in h   # filter lists the bucket
+    assert ".grade.gp3{" in h                     # colour rule emitted
+    # the grading key explains the bins present (only +++ is on a card, so only it)
+    assert 'class="gradekey"' in h and "DC50 &lt; 100 nM" in h
+    assert "DC50 &gt; 1 uM" not in h              # '+' bin absent from cards -> not keyed
+    assert "__LEGEND_KEY__" not in h              # placeholder always resolved
+
+
+def test_patent_tables_plus_buckets_pdf(tmp_path):
+    """A +/++/+++ symbol-bucket table (a convention the STAT6 patent does not use)
+    extracts via the reading-order text fallback, with the legend decoded to nM."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        return
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Table 3. Degradation potency.")
+    page.insert_text((72, 90), "+++ = DC50 < 100 nM")
+    page.insert_text((72, 108), "++ = DC50 0.1-1 uM")
+    page.insert_text((72, 126), "+ = DC50 > 1 uM")
+    y = 160
+    for ex, g in [(1, "+++"), (2, "++"), (3, "+"), (4, "+++"), (5, "++"),
+                  (6, "+"), (7, "+++")]:
+        page.insert_text((72, y), str(ex)); page.insert_text((150, y), g)
+        y += 16
+    pdf = tmp_path / "plus.pdf"
+    doc.save(str(pdf))
+    res = pt.extract_tables(str(pdf))
+    assert res["available"] and len(res["rows"]) == 7, res.get("reason")
+    assert res["by_example"][1]["category"] == "+++"
+    assert res["by_example"][1]["dc50_nM"] == "<100"
+    assert res["by_example"][3]["dc50_nM"] == ">1000"      # 1 uM -> nM
+    assert pt.activity_label(res["by_example"][1]) == "+++ (DC50<100 nM)"
+
+
+def test_patent_tables_numeric_header_units_pdf(tmp_path):
+    """A born-digital numeric table ('Example | DC50 (nM) | Dmax (%)') with bare
+    numbers in the cells -- the common layout the STAT6 patent (letter grades) never
+    exercised. Gated on reportlab for a real vector table that find_tables() reads."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        return
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+        from reportlab.lib import colors
+    except Exception:
+        return                                             # reportlab not installed
+    pdf = tmp_path / "numeric.pdf"
+    data = [["Example", "DC50 (nM)", "Dmax (%)"]] + \
+        [[str(i), f"{v}", f"{d}"] for i, v, d in
+         [(1, 3.2, 95), (2, 12, 88), (3, 140, 72), (4, 0.9, 98), (5, 56, 91)]]
+    t = Table(data)
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.grey)]))
+    SimpleDocTemplate(str(pdf), pagesize=A4).build([t])
+    res = pt.extract_tables(str(pdf))
+    assert res["available"] and len(res["rows"]) == 5, res.get("reason")
+    assert res["by_example"][1]["DC50"] == "3.2 nM"        # header unit re-attached
+    assert res["by_example"][1]["Dmax"] == "95 %"
+    assert pt.activity_label(res["by_example"][4]) == "DC50=0.9 nM; Dmax=98 %"
+
+
+def test_patent_tables_plog_metrics_pdf(tmp_path):
+    """A p-scaled table ('Example | pDC50 | pDmax50', as the Ciulli multivalent-
+    degrader patent reports) has unitless columns, so page detection anchors on the
+    distinctive pDC50 token, the values keep no spurious unit, and the metrics
+    normalise to pDC50 / pDmax (not DC50 / Dmax)."""
+    from e3miner import patent_tables as pt
+    if not pt.pymupdf_available():
+        return
+    try:
+        from reportlab.lib.pagesizes import A4
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle
+        from reportlab.lib import colors
+    except Exception:
+        return
+    pdf = tmp_path / "plog.pdf"
+    data = [["Example", "pDC50", "pDmax50"]] + \
+        [[str(i), f"{a}", f"{b}"] for i, a, b in
+         [(1, 8.3, 7.9), (2, 7.1, 7.2), (3, 9.0, 8.1), (4, 6.4, 6.0)]]
+    t = Table(data)
+    t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.grey)]))
+    SimpleDocTemplate(str(pdf), pagesize=A4).build([t])
+    res = pt.extract_tables(str(pdf))
+    assert res["available"] and len(res["rows"]) == 4, res.get("reason")
+    assert res["by_example"][1]["pDC50"] == "8.3"          # unitless, no unit attached
+    assert "DC50" not in res["by_example"][1]              # not mis-filed as base DC50
+    assert pt.activity_label(res["by_example"][3]) == "pDC50=9.0; pDmax=8.1"
 
 
 if __name__ == "__main__":

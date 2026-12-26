@@ -298,13 +298,26 @@ python -m e3miner.patent_scan WO2026215237A1 --reconstruct -o runs/scan
 Degrader patents publish examples as OCR-degraded / obfuscated IUPAC names
 (`metlivl`→methyl, `plienvl`→phenyl, `l`→1, `|4.3-c|`→[4,3-c], italic `/f`→H, the
 amide-N locant written `7V-`/`A-`, mangled stereodescriptors, …). `reconstruct.py`
-reverses those systematic tactics, hands the cleaned name to **OPSIN** (name →
+reverses those systematic tactics — including the family-level mangles that
+dominate a given patent, such as the recurring sulfoximine warhead-distal group
+(`N-ethyl-S-methylsulfonimidoyl`, written a dozen damaged ways), the
+indicated-hydrogen `1H` before a ring read as `ll/`/`lZf`, and the λ6-sulfanone
+descriptor OCR'd as `Z6`/`A,6` — hands the cleaned name to **OPSIN** (name →
 SMILES), recomputes `[M+H]+` with **RDKit**, and compares it to the patent's value.
 The mass match is the **trust gate**: a structure is reported *verified* only when
 it parses *and* its mass matches; stereo doesn't change the formula, so an
 irreparably mangled descriptor is stripped and the correct constitution is still
 recovered. Each verified SMILES is then profiled through `chem.py` (properties,
 recruiter warhead, triage).
+
+Because those mangled descriptors are usually dropped, most reconstructions start
+*flat*. The **E3-ligand stereochemistry is conserved and known**, though, so it is
+grafted back from a template rather than guessed: `chem.graft_vhl_stereo` writes the
+VHL configuration — **(2S,4R)-4-hydroxyproline + (S)-tert-leucine**, the VH032
+chemotype — onto the warhead atoms matched by the recruiter SMARTS (the drawings
+then carry wedges and R/S labels). Only the warhead is set; the **POI and linker
+centres are left exactly as the source name supplied them, never invented**, and
+CRBN glutarimide centres (racemic in this family) are left undefined.
 
 **Biological activity** written *inline* in an example's body text (`IC50`, `EC50`,
 `DC50`, `Dmax`, `Kd`, `Ki`, … with a value and unit) is pulled alongside the
@@ -313,32 +326,112 @@ their potency **table as an image**, which the text feed does not capture — th
 extractor reports only what is written in the text, and invents nothing where
 there is none (so an image-only patent shows no activity here).
 
+**Three-region map: E3 warhead / linker / POI ligand.** Every structure that
+carries a recognised recruiter warhead is partitioned into three atom-disjoint
+regions — the **E3 warhead** (found from the recruiter SMARTS, then grown to the
+whole capped warhead), the **linker** (the bridge, spacer rings included) and the
+**POI ligand** (the target-binding scaffold at the far end). The POI is anchored on
+the **aromatic pharmacophore farthest from the warhead** and grown to keep its whole
+multi-ring head together, then the linker is cut at the single bond where that head
+meets the bridge — so a shared target head (e.g. a sulfoximine-aniline-pyrimidine-
+azole STAT6 ligand) is captured the **same way whether the degrader is VHL- or
+CRBN-based**, instead of collapsing to one ring and stranding the rest in the
+linker.
+
+**What generalises, and what doesn't.** The **E3 warhead** region is the broadly
+reliable part — validated on unrelated degrader classes (VHL and CRBN PROTACs:
+MZ1, ACBI1, dBET6, ARV-471/vepdegestrant, ARV-110/bavdegalutamide, and newer
+clinical degraders NX-2127, CFT8634, KT-474, DT-2216), the highlighted
+warhead always contains the recruiter pharmacophore and **never bleeds into the
+target ligand** (worst case it is slightly under-inclusive). The warhead spans the
+whole recruiter ligand, not just the minimal handle: the VHL *tert*-leucine cap and
+P1 aryl, and — for the newer *aryl/phenyl-glutarimide* cereblon binders that carry
+the pocket aryl as a separate ring on the imide rather than a fused benzo (CFT8634,
+the aryl-dihydrouracils) — that imide aryl too. Self-contained phthalimides are left
+as their bare imide. The **linker↔POI
+boundary is a heuristic that does not generalise across patents** (a POI with a
+fused core plus a pendant aromatic can be mis-split). So the viewer's **default is
+E3-only**: it colours just the warhead (`chem.warhead_region`) and shows its
+properties. Pass `three_region=True` (`write_html`) to opt into the full
+warhead/linker/POI map on a patent where it has been validated — as this family's
+own viewer does.
+Each region gets its own fragment SMILES and **MW / cLogP / HBD / HBA / TPSA**,
+and the **linker length** (acyclic linker atoms) is measured. Regions are
+**colour-highlighted directly on the 2D depiction** (warhead red, linker amber,
+POI blue) with a legend and a per-region property table; the warhead/linker/POI
+SMILES and each region's MW ride along in every export.
+
 **Outputs** (under `-o DIR`): a table in `summary.md`; `reconstructions.csv`
-(patent, example, obs/calc `[M+H]+`, verified, recruiter, MW, activity, SMILES);
+(patent, example, obs/calc `[M+H]+`, verified, recruiter, warhead, linker length,
+MW, activity, InChIKey, ChEMBL id/targets, SMILES);
 `reconstructions.sdf` — an **SD file** with every field as an SD tag (incl.
-`SMILES` and `Activity`), for direct import into RDKit, KNIME, DataWarrior,
-ChemDraw, Vortex, etc.; `reconstructions.xlsx` — an **Excel** sheet with a 2D
-depiction thumbnail per row plus all data and SMILES; and
-`reconstructions.html` — a self-contained **interactive viewer** (a grid of 2D
-depictions with a live text filter, verified-only toggle and MW sort; no server,
-no external assets — just open it in a browser). The SDF and HTML need RDKit and
-the xlsx needs openpyxl; if an extra is missing that one file is skipped with a
-note and the rest are still written.
+`SMILES`, `Activity`, `warhead_SMILES`, `linker_SMILES`, `POI_SMILES`,
+`warhead_MW`/`linker_MW`/`POI_MW`, `InChIKey`, `ChEMBL_*`),
+for direct import into RDKit, KNIME, DataWarrior, ChemDraw, Vortex, etc.;
+`reconstructions.xlsx` — an **Excel** sheet with a 2D depiction thumbnail per row
+plus all data and SMILES; and `reconstructions.html` — a self-contained
+**interactive viewer**: a density-adjustable grid of 2D depictions with live
+filters (text, MW / cLogP / HBD / HBA / TPSA / linker-length ranges, activity
+grade, warhead sub-type, source, verified-only, ChEMBL-linked-only), multi-key
+sort, a **substructure search** box (SMARTS or SMILES, powered by RDKit.js — the
+one feature that reaches the network, and it degrades gracefully offline),
+per-card **copy-SMILES**, the **E3 warhead highlight** (or the full three-region
+map with `three_region=True`) with a per-region property table, and
+**download-the-filtered-selection** as CSV. The SDF and HTML need RDKit and the xlsx needs openpyxl; if an
+extra is missing that one file is skipped with a note and the rest are still
+written.
 
 This is an **optional** layer: it needs the extras OPSIN (`pip install py2opsin`,
 which also needs Java) and RDKit. Without them the scan still runs and
 reconstruction reports itself as not available. Yield is bounded by the quality of
-the source full text — on the SureChEMBL OCR of the STAT6 patent it reconstructs
-about one example in six, and in that run **every** reconstruction that had a
-checkable mass matched it (no false structures). A cleaner full-text source would
-recover more.
+the source full text — on the SureChEMBL OCR of the STAT6 patent alone it
+reconstructs **234 of 387** examples (every example's full name is extracted, after
+the name paragraph is de-duplicated against its later MS/NMR re-run and bracket
+balance is *repaired* rather than truncated), and about **86%** of those that carry
+a checkable mass match it, with the rest left flagged *unverified* rather than
+passed off as confirmed (several of the "mismatches" are the patent's own 2+ charge
+states or fragment ions, not wrong structures).
+
+**Second source — the PDF text layer.** Pass `--pdf` (below) and the PDF's own text
+layer is used as an independent second OCR: where the SureChEMBL name fails to parse
+or verify, the PDF name is tried, and any EXAMPLE the HTML feed missed entirely is
+added. On the STAT6 patent this lifts the total to **281 structures across 471
+examples** (the PDF rescues ~28 mangled names and surfaces 84 examples absent from
+the HTML feed). Each structure records which source won it (`source` column / card
+badge). The remainder fail on irreducible OCR damage common to both sources
+(misplaced parentheses, garbled tokens).
+
+**Third source — the structure drawings (`--image-ocr`).** Both sources above are
+OCR of a *name*, the lossiest channel. When a patent prints the 2D **structure
+drawing** for an example, that drawing never went through name-OCR at all. With
+`--image-ocr` (and a `--pdf`), the structure images the PDF embeds are read by
+chemical-image recognition (**DECIMER**), mapped to their EXAMPLE number, and used
+as a third source where the name feeds didn't already mass-verify — the same mass
+gate still decides trust. It is heavy and optional (`pip install decimer`), and
+has **no effect on patents whose examples are text-only or fully scanned** (every
+page one full-page raster, no separate structure images) — which is the case for
+the STAT6 patent, so it adds nothing *there*. It pays off on patents that embed
+per-example drawings or a drawn compound table.
+
+### Link structures to measured bioactivity (`--chembl`)
+
+A structure recovered from a patent is a *claim*; ChEMBL turns it into *evidence*.
+`--chembl` looks up each verified structure in EMBL-EBI's **ChEMBL** by its
+InChIKey and attaches the ChEMBL id, clinical/approval phase, a compact potency
+summary (`IC50`/`Ki`/`Kd`/`EC50`/`DC50` … median + n), and the measured targets.
+Only the InChIKey is sent — nothing about the patent, the example or you — and it
+is cached and de-duplicated, so a batch asks ChEMBL once per distinct structure.
+It is opt-in and best-effort (any lookup miss just leaves the structure as-is).
+The viewer gains a ChEMBL line (linked report card, phase badge, potency, target)
+and a **ChEMBL-linked-only** filter.
 
 ### Biological-activity table from the PDF (`--pdf`)
 
-Degrader patents usually publish their per-example potency as a **table** that the
-plain-text feeds drop (it is a page image, or the layout is lost when the PDF is
-linearised). Point `--pdf` at the patent's PDF and `patent_tables.py` reads that
-table straight from the document:
+Point `--pdf` at the patent's PDF and it is used two ways: as the **second
+reconstruction source** above, and to read the **per-example potency table** that
+the plain-text feeds drop (it is a page image, or the layout is lost when the PDF is
+linearised). `patent_tables.py` reads both the example names and the table straight
+from the document:
 
 ```bash
 python -m e3miner.patent_scan WO2026215237A1 --pdf WO2026215237A1.pdf --reconstruct -o runs/scan

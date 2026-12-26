@@ -106,7 +106,27 @@ def example_records(text: str) -> list[dict]:
         recs.append({"example": paras[idx], "name": name,
                      "mh": masses[-1] if masses else None,
                      "activity": extract_activity(block)})
-    return recs
+    # the same EXAMPLE number can head two blocks: the compound definition and a
+    # later characterisation re-run (whose "name" paragraph is an MS/NMR line, not
+    # a structure). Keep, per number, the record whose name looks most like a
+    # chemical name (longest after trimming), and preserve first-seen order.
+    best: dict[str, dict] = {}
+    for r in recs:
+        m = re.search(r"(\d+)", r["example"])
+        key = m.group(1) if m else r["example"]
+        cur = best.get(key)
+        if cur is None or len(r["name"].strip()) > len(cur["name"].strip()):
+            best[key] = r
+    seen = set()
+    out = []
+    for r in recs:
+        m = re.search(r"(\d+)", r["example"])
+        key = m.group(1) if m else r["example"]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(best[key])
+    return out
 
 
 # ------------------------------------------------------------ de-obfuscation ----
@@ -116,10 +136,39 @@ _LIG = [("tli", "th"), ("pli", "ph"), ("cli", "ch"), ("fli", "fl")]
 # high-frequency OCR word-damage in this chemistry vocabulary (u->n, dropped r, ...)
 _WORDFIX = [
     ("pyndin", "pyridin"), ("pyridi n", "pyridin"), ("pynmidin", "pyrimidin"),
-    ("Cyam)", "Cyano)"), ("cyam)", "cyano)"),
+    ("pynmidni", "pyrimidin"), ("pyrimidni", "pyrimidin"),
+    # cyano with a spurious OCR ")" inserted after it: "(4-Cyam)benzyl)" is really
+    # "(4-cyanobenzyl)" -- drop the stray paren so _balance keeps the whole name
+    ("Cyam)", "cyano"), ("cyam)", "cyano"), ("Cyano)", "cyano"), ("cyano)", "cyano"),
+    ("1)ifl", "Difl"),            # a leading "D" read as "1)" in difluoro...
     ("KthyI", "Ethyl"), ("Kthyl", "Ethyl"), ("KthyT", "Ethyl"),
     ("methoty", "methoxy"), ("snlfonimidoyl", "sulfonimidoyl"), ("snlfon", "sulfon"),
+    # phenyl / cyclohexyl / butan OCR mangles, and digit-1 read for a terminal -yl
+    ("plKnyl", "phenyl"), ("plKmyl", "phenyl"), ("plienyl", "phenyl"),
+    ("hienyl", "phenyl"), ("cycloliexyl", "cyclohexyl"), ("cyclohexyI", "cyclohexyl"),
+    ("diflioro", "difluoro"), ("difloro", "difluoro"),
+    ("oxobntan", "oxobutan"), ("bntan", "butan"), ("amim)", "amino)"),
+    ("propy1", "propyl"), ("methy1", "methyl"), ("ethy1", "ethyl"), ("buty1", "butyl"),
 ]
+
+# The sulfoximine pharmacophore of this degrader family, OCR-mangled many ways.
+# Two steps: (1) repair the mangled "N-ethyl" locant (2V-Ethyl, N-Ithl, N-Kthyl),
+# (2) anchored on that, canonicalise the whole "N-ethyl-S-methylsulfonimidoyl"
+# token whatever damage sits on the S-methyl descriptor. Anchoring on N-ethyl
+# avoids stranding the leading "m" of "methyl".
+_SULFOX_N = re.compile(r"(?:2V|7V|JV|7F)-(?=[EIK]th)", re.I)
+_SULFOX = re.compile(
+    r"N-[EIK]th[yl]{0,2}[\s.\-]*(?:N[\s.\-]*)?[SX.\-]*\s*"
+    r"(?:m?ethyl)?-?s[un]?lf[on]{1,3}imid(?:o)?yl", re.I)
+
+# OCR mangles indicated-hydrogen "1H" before a heterocycle into l//, ll/, lZf, ...
+# Require an H-marker (/ H f Z) or a letter-l pair so a true ring locant (the "1"
+# in 1,2,3-triazol) is never mistaken for a mangled 1H.
+_RING = (r"pyrazol|imidazol|pyrrol|triazol|tetrazol|indazol|indol|purin|"
+         r"pyridin|pyrimidin|benzo|isoindol|quinolin")
+_INDH = re.compile(
+    r"(?<=-)(?:[1lI]{1,2}[/HfZz]{1,2}|[lI]{2}|[lI][/HfZz]?)"
+    r"(?=-?(?:[0-9,]+-)?(?:" + _RING + "))", re.I)
 
 # synthesis boilerplate that follows the name in the same paragraph
 _BOILER = re.compile(
@@ -131,7 +180,7 @@ _BOILER = re.compile(
 # ways OCR mangles R/S (/, ?, f, y, l, I, X, V, J) and unicode quotes. H is
 # EXCLUDED so indicated-H groups like (1H,3H) survive. Mass is stereo-independent,
 # so dropping a mangled descriptor still yields the right constitution.
-_STEREO = re.compile(r"\([0-9RSrsEZXVJIlyY/?.,'\u2019\u2018\s-]{1,9}\)")
+_STEREO = re.compile(r"\([0-9RSrsEZXVJIlyYAafx\\/?.,'\u2019\u2018\s-]{1,10}\)")
 
 
 def extract_name(para: str) -> str:
@@ -144,27 +193,28 @@ def extract_name(para: str) -> str:
 
 
 def _balance(s: str) -> str:
-    """Trim a trailing tail so round/square brackets end balanced."""
-    depth = 0
-    for i, c in enumerate(s):
+    """Repair round/square bracket balance in place. OCR routinely drops or adds a
+    single closing bracket in a long name; truncating at the first mismatch would
+    discard most of the structure, so instead drop an unmatched *closing* bracket
+    and append the closers still owed to unmatched *openers* (in LIFO order). The
+    mass gate catches any repair that lands on the wrong constitution."""
+    out: list[str] = []
+    stack: list[str] = []
+    for c in s:
         if c in "([":
-            depth += 1
+            stack.append(c)
+            out.append(c)
         elif c in ")]":
-            depth -= 1
-            if depth < 0:
-                return s[:i]
-    if depth == 0:
-        return s
-    last = 0
-    depth = 0
-    for i, c in enumerate(s):
-        if c in "([":
-            depth += 1
-        elif c in ")]":
-            depth -= 1
-        if depth == 0:
-            last = i + 1
-    return s[:last] if last else s
+            want = "(" if c == ")" else "["
+            if stack and stack[-1] == want:
+                stack.pop()
+                out.append(c)
+            # else: drop the unmatched / mismatched closer
+        else:
+            out.append(c)
+    while stack:                                   # close what is still open
+        out.append(")" if stack.pop() == "(" else "]")
+    return "".join(out)
 
 
 def deobfuscate(name: str) -> str:
@@ -199,6 +249,18 @@ def deobfuscate(name: str) -> str:
     s = re.sub(r"[0-9X'\u2019`]+-methylsulfonimidoyl", 'S-methylsulfonimidoyl', s)
     s = s.replace("N-ethyl-N-methylsulfonimidoyl", "N-ethyl-S-methylsulfonimidoyl")
     s = s.replace("'", "").replace("`", "").replace("\u2019", "").replace("\u2018", "")
+    # --- stronger, pattern-level OCR repair (recovers ~3x more parseable names) ---
+    # a mixture written as "<name A>and-<name B>" (regioisomers): keep the first
+    # (lookbehind keeps the ")" / "sulfanone" boundary on name A)
+    if re.search(r'(?:\)|sulfanone)and[-(]', s):
+        s = re.split(r'(?:(?<=\))|(?<=sulfanone))and[-(]', s)[0]
+    s = _SULFOX_N.sub("N-", s)                               # 2V-Ethyl / 7V-ethyl -> N-ethyl
+    s = _SULFOX.sub("N-ethyl-S-methylsulfonimidoyl", s)      # the recurring warhead-distal group
+    s = _INDH.sub("1H", s)                                   # -ll/-pyrazol / -lZf-imidazol -> -1H-
+    s = re.sub(r'(?<![0-9])[.,/](?=[NSO]-)', '', s)          # ",N-ethyl" / "/N-" -> drop the junk
+    s = re.sub(r'(?<=[0-9])\.(?=[0-9])', ',', s)             # 2.4-difluoro -> 2,4-difluoro
+    # lambda-convention sulfoximine descriptor OCR'd: Z6 / Xλ6 / A,6 -> λ6
+    s = re.sub(r'-[XAZ]?,?\u03bb?6-sulfan', '-\u03bb6-sulfan', s)
     return _balance(s)
 
 
@@ -213,7 +275,8 @@ def strip_stereo(s: str) -> str:
     s = re.sub(r'\(-+', '(', s)       # "(-4-" left by a removed descriptor -> "(4-"
     s = re.sub(r',-', ',', s)
     s = re.sub(r'^-+', '', s).replace("()", "")
-    return s
+    # removing a descriptor group can leave a paren unmatched ("amino))"): re-balance
+    return _balance(s)
 
 
 # ----------------------------------------------------- name -> structure (opt) ----
@@ -252,7 +315,9 @@ def name_to_smiles(name: str) -> tuple[str | None, str, bool]:
     os.close(fd)
 
     def _opsin(n):
-        return py2opsin(n, tmp_fpath=tmp)
+        # allow_bad_stereo keeps the constitution when a (often OCR-mangled)
+        # stereodescriptor is uninterpretable, instead of rejecting the whole name.
+        return py2opsin(n, tmp_fpath=tmp, allow_bad_stereo=True)
 
     try:
         with warnings.catch_warnings():
@@ -288,24 +353,55 @@ def mass_check(mh_obs: float, smiles: str, tol: float = MASS_TOL) -> tuple[bool,
 
 def _analyse(smiles: str) -> dict:
     """Light chem profile for a reconstructed SMILES, reusing ``chem.py``:
-    properties (MW/cLogP/HBD/HBA/TPSA), the E3 recruiter, and the specific
-    warhead handle + tier (e.g. VHL 'canonical' vs 'generalized')."""
+    properties (MW/cLogP/HBD/HBA/TPSA), the InChIKey, the E3 recruiter, the
+    specific warhead handle + tier (e.g. VHL 'canonical' vs 'generalized'), and a
+    warhead/linker/target decomposition when a recruiter warhead is present."""
     try:
         from . import chem
         if not chem.HAVE_RDKIT:
             return {}
-        p = chem.from_smiles(smiles)
-        e3, tier, handle = chem.recruiter_detail(smiles)
-        return {"mw": p.mw, "logp": p.logp, "hbd": p.hbd, "hba": p.hba,
-                "tpsa": p.tpsa, "rotb": p.rotb,
-                "recruiter_e3": e3 or "", "warhead": handle or "",
-                "warhead_tier": tier or "", "triage": chem.triage(p)}
+        # The conserved VHL-ligand stereochemistry is known, so graft it onto the
+        # warhead before profiling; the mangled OCR'd names usually drop it. This only
+        # adds warhead configuration -- target-side centres keep whatever the source
+        # supplied -- and does not touch the constitution, so mass verification stands.
+        grafted = chem.graft_vhl_stereo(smiles)
+        p = chem.from_smiles(grafted)
+        e3, tier, handle = chem.recruiter_detail(grafted)
+        out = {"mw": p.mw, "logp": p.logp, "hbd": p.hbd, "hba": p.hba,
+               "tpsa": p.tpsa, "rotb": p.rotb, "inchikey": p.inchikey,
+               "recruiter_e3": e3 or "", "warhead": handle or "",
+               "warhead_tier": tier or "", "triage": chem.triage(p)}
+        if grafted != smiles:
+            out["smiles"] = grafted
+            out["warhead_stereo"] = "grafted"
+        smiles = grafted
+        if handle:
+            reg = chem.decompose_regions(smiles)
+            if reg:
+                out["regions"] = reg
+                wh, lk, poi = reg.get("warhead", {}), reg.get("linker", {}), reg.get("poi", {})
+                out["warhead_smiles"] = wh.get("smiles", "")
+                out["linker_smiles"] = lk.get("smiles", "")
+                out["poi_smiles"] = poi.get("smiles", "")
+                out["linker_length"] = lk.get("length")
+                out["warhead_mw"] = wh.get("mw")
+                out["linker_mw"] = lk.get("mw")
+                out["poi_mw"] = poi.get("mw")
+                out["poi_tpsa"] = poi.get("tpsa")
+        return out
     except Exception as e:                      # noqa: BLE001
         log.debug("chem analyse failed: %s", e)
         return {}
 
 
-def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None) -> dict:
+def _example_number(label: str) -> int | None:
+    m = re.search(r"(\d+)", label or "")
+    return int(m.group(1)) if m else None
+
+
+def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None,
+                       pdf_names: dict | None = None,
+                       image_smiles: dict | None = None) -> dict:
     """Reconstruct the EXAMPLE structures in ``text``. Returns a summary dict:
 
       available       whether OPSIN+RDKit were usable (else reason is set)
@@ -315,15 +411,44 @@ def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None
       mass_checkable  records that had a reported [M+H]+ and parsed
       mass_verified   of those, how many matched the patent's mass
       with_activity   records with inline biological activity parsed from text
+      sources         {source: count} of which text source won each structure
       results         per-record dicts (example, obs_mh, calc_mh, verified,
-                      stereo_kept, smiles, activity, + chem profile when analyse)
+                      stereo_kept, smiles, source, activity, + chem profile)
+
+    ``pdf_names`` optionally maps an EXAMPLE number to its name as read from the
+    PDF text layer (a second, independent OCR). It is used as a fallback source:
+    where the primary (SureChEMBL) name fails to parse or mass-verify, the PDF
+    name is tried, and any EXAMPLE the primary feed missed entirely is added. The
+    PDF text of this family is often cleaner on pages the HTML OCR mangled.
+
+    ``image_smiles`` optionally maps an EXAMPLE number to a SMILES read directly
+    from the patent's structure *drawing* (image recognition; see
+    :mod:`structure_ocr`). This is a THIRD source that never went through name
+    text at all, so it rescues examples both name feeds mangle. It is tried, like
+    the PDF names, only where the earlier sources did not already mass-verify, and
+    the mass gate still decides whether it is trusted.
     """
+    pdf_names = {int(k): v for k, v in (pdf_names or {}).items()}
+    image_smiles = {int(k): v for k, v in (image_smiles or {}).items()}
     recs = example_records(text)
+    sc_by = {}
+    order = []
+    for r in recs:
+        n = _example_number(r["example"])
+        if n is None:
+            continue
+        sc_by[n] = r
+        order.append(n)
+    extra = sorted(set(pdf_names) | set(image_smiles))
+    for n in extra:                             # EXAMPLEs the primary feed lacked
+        if n not in sc_by:
+            order.append(n)
     if limit:
-        recs = recs[:limit]
-    summary = {"available": True, "total": len(recs), "parsed": 0,
+        order = order[:limit]
+
+    summary = {"available": True, "total": len(order), "parsed": 0,
                "mass_checkable": 0, "mass_verified": 0, "with_activity": 0,
-               "results": []}
+               "sources": {}, "results": []}
     if not (opsin_available() and rdkit_available()):
         missing = [n for n, ok in (("py2opsin/OPSIN", opsin_available()),
                                    ("rdkit", rdkit_available())) if not ok]
@@ -332,26 +457,69 @@ def reconstruct_patent(text: str, analyse: bool = True, limit: int | None = None
                              + ", ".join(missing) + " (pip install py2opsin rdkit; "
                              "OPSIN also needs Java)")
         return summary
-    for r in recs:
-        smi, cleaned, stereo = name_to_smiles(r["name"])
-        acts = r.get("activity") or []
+
+    def _try(name, mh):
+        smi, cleaned, stereo = name_to_smiles(name)
+        verified, calc = (False, None)
+        if smi and mh is not None:
+            verified, calc = mass_check(mh, smi)
+        score = 2 if verified else (1 if smi else 0)
+        return {"smi": smi or "", "cleaned": cleaned, "stereo": bool(smi) and stereo,
+                "verified": verified, "calc": calc, "score": score}
+
+    def _try_smiles(smi, mh):
+        """A candidate from an already-drawn structure (image OCR): no OPSIN, just
+        sanitise and apply the same mass gate."""
+        from rdkit import Chem
+        m = Chem.MolFromSmiles(smi or "")
+        if m is None:
+            return {"smi": "", "cleaned": "", "stereo": False,
+                    "verified": False, "calc": None, "score": 0}
+        canon = Chem.MolToSmiles(m)
+        verified, calc = (False, None)
+        if mh is not None:
+            verified, calc = mass_check(mh, canon)
+        return {"smi": canon, "cleaned": "(image OCR)", "stereo": False,
+                "verified": verified, "calc": calc, "score": 2 if verified else 1}
+
+    for n in order:
+        sc = sc_by.get(n)
+        label = sc["example"] if sc else f"EXAMPLE {n}"
+        mh = sc["mh"] if sc else None
+        acts = (sc.get("activity") if sc else None) or []
+        # primary source first; only reach for the PDF when it didn't verify
+        best, src = None, ""
+        if sc:
+            best, src = _try(sc["name"], mh), "surechembl"
+        if (best is None or best["score"] < 2) and n in pdf_names:
+            alt = _try(pdf_names[n], mh)
+            if best is None or alt["score"] > best["score"]:
+                best, src = alt, "pdf"
+        # third source: the structure drawing, read by image recognition
+        if (best is None or best["score"] < 2) and n in image_smiles:
+            alt = _try_smiles(image_smiles[n], mh)
+            if best is None or alt["score"] > best["score"]:
+                best, src = alt, "image-ocr"
+        if best is None:
+            best, src = {"smi": "", "cleaned": "", "stereo": False,
+                         "verified": False, "calc": None, "score": 0}, ""
+
         if acts:
             summary["with_activity"] += 1
-        row = {"example": r["example"], "obs_mh": r["mh"], "smiles": smi or "",
-               "cleaned_name": cleaned, "stereo_kept": bool(smi) and stereo,
-               "calc_mh": None, "verified": False,
+        row = {"example": label, "obs_mh": mh, "smiles": best["smi"],
+               "cleaned_name": best["cleaned"], "stereo_kept": best["stereo"],
+               "calc_mh": best["calc"], "verified": best["verified"],
+               "source": src if best["smi"] else "",
                "activity": acts, "activity_str": activity_str(acts)}
-        if smi:
+        if best["smi"]:
             summary["parsed"] += 1
-            if r["mh"] is not None:
+            summary["sources"][src] = summary["sources"].get(src, 0) + 1
+            if mh is not None:
                 summary["mass_checkable"] += 1
-                ok, calc = mass_check(r["mh"], smi)
-                row["calc_mh"] = calc
-                row["verified"] = ok
-                if ok:
+                if best["verified"]:
                     summary["mass_verified"] += 1
             if analyse:
-                row.update(_analyse(smi))
+                row.update(_analyse(best["smi"]))
         summary["results"].append(row)
     return summary
 
@@ -363,10 +531,13 @@ def to_markdown(summary: dict, patent: str = "") -> str:
     if not summary.get("available"):
         out += [f"_Not run: {summary.get('reason', 'unavailable')}._", ""]
         return "\n".join(out)
+    src = summary.get("sources") or {}
+    src_note = (" · sources " + ", ".join(f"{k} {v}" for k, v in sorted(src.items()))
+                if src else "")
     out += [f"{summary['total']} examples · reconstructed **{summary['parsed']}** · "
             f"mass-verified **{summary['mass_verified']}/{summary['mass_checkable']}** "
             f"with a reported mass · **{summary.get('with_activity', 0)}** with inline "
-            "activity.", "",
+            f"activity{src_note}.", "",
             "| Example | obs [M+H]+ | calc [M+H]+ | verified | recruiter | activity | SMILES |",
             "|---|---|---|---|---|---|---|"]
     for r in summary["results"]:
@@ -383,10 +554,13 @@ def to_markdown(summary: dict, patent: str = "") -> str:
 # ------------------------------------------------------- exports (SDF/xlsx/HTML) ----
 
 # the per-structure fields carried into every export
-_EXPORT_FIELDS = ["patent", "example", "smiles", "obs_mh", "calc_mh", "verified",
-                  "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
-                  "mw", "logp", "hbd", "hba", "tpsa", "activity_str",
-                  "activity_category"]
+_EXPORT_FIELDS = ["patent", "example", "smiles", "source", "obs_mh", "calc_mh",
+                  "verified", "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
+                  "warhead_smiles", "linker_smiles", "poi_smiles", "linker_length",
+                  "warhead_mw", "linker_mw", "poi_mw",
+                  "mw", "logp", "hba", "hbd", "tpsa", "inchikey", "activity_str",
+                  "activity_category", "chembl_id", "chembl_activity",
+                  "chembl_targets", "chembl_url", "chembl_max_phase"]
 
 
 def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
@@ -399,14 +573,21 @@ def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
                 continue
             row = {"patent": patent, "example": r.get("example", ""),
                    "smiles": r["smiles"]}
-            for k in ("obs_mh", "calc_mh", "verified", "stereo_kept", "recruiter_e3",
-                      "warhead", "warhead_tier", "mw", "logp", "hbd", "hba", "tpsa",
-                      "activity_str", "activity_category"):
+            for k in ("source", "obs_mh", "calc_mh", "verified", "stereo_kept",
+                      "recruiter_e3", "warhead", "warhead_tier", "warhead_smiles",
+                      "linker_smiles", "poi_smiles", "linker_length", "warhead_mw",
+                      "linker_mw", "poi_mw", "mw", "logp", "hbd",
+                      "hba", "tpsa", "inchikey", "activity_str", "activity_category",
+                      "chembl_id", "chembl_activity", "chembl_targets", "chembl_url",
+                      "chembl_max_phase"):
                 row[k] = r.get(k)
             row["verified"] = bool(row.get("verified"))
             row["stereo_kept"] = bool(row.get("stereo_kept"))
-            for k in ("recruiter_e3", "warhead", "warhead_tier", "activity_str",
-                      "activity_category"):
+            for k in ("source", "recruiter_e3", "warhead", "warhead_tier",
+                      "warhead_smiles", "linker_smiles", "poi_smiles", "inchikey",
+                      "activity_str", "activity_category", "chembl_id",
+                      "chembl_activity", "chembl_targets", "chembl_url",
+                      "chembl_max_phase"):
                 row[k] = row.get(k) or ""
             rows.append(row)
     return rows
@@ -426,11 +607,20 @@ def write_sdf(rows: list[dict], path) -> int:
             m.SetProp("_Name", f"{r['patent']} {r['example']}".strip())
             _sd_names = {"activity_str": "Activity", "activity_category": "ActivityCategory",
                          "recruiter_e3": "recruiter", "warhead": "warhead",
-                         "warhead_tier": "warhead_tier"}
-            for k in ("patent", "example", "obs_mh", "calc_mh", "verified",
+                         "warhead_tier": "warhead_tier", "warhead_smiles": "warhead_SMILES",
+                         "linker_smiles": "linker_SMILES", "poi_smiles": "POI_SMILES",
+                         "linker_length": "linker_length", "warhead_mw": "warhead_MW",
+                         "linker_mw": "linker_MW", "poi_mw": "POI_MW",
+                         "inchikey": "InChIKey", "chembl_id": "ChEMBL_ID",
+                         "chembl_activity": "ChEMBL_activity", "chembl_targets": "ChEMBL_targets",
+                         "chembl_url": "ChEMBL_url", "chembl_max_phase": "ChEMBL_max_phase"}
+            for k in ("patent", "example", "source", "obs_mh", "calc_mh", "verified",
                       "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
+                      "warhead_smiles", "linker_smiles", "poi_smiles", "linker_length",
+                      "warhead_mw", "linker_mw", "poi_mw", "inchikey",
                       "mw", "logp", "hbd", "hba", "tpsa", "activity_str",
-                      "activity_category"):
+                      "activity_category", "chembl_id", "chembl_activity",
+                      "chembl_targets", "chembl_url", "chembl_max_phase"):
                 v = r.get(k)
                 if v not in (None, ""):
                     m.SetProp(_sd_names.get(k, k), str(v))
@@ -454,7 +644,10 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
     headers = ["structure", "patent", "example", "SMILES", "obs [M+H]+",
                "calc [M+H]+", "verified", "stereo kept", "recruiter", "warhead",
                "warhead tier", "MW", "cLogP", "HBD", "HBA", "TPSA",
-               "activity", "activity grade"]
+               "activity", "activity grade", "warhead SMILES", "linker SMILES",
+               "linker length", "InChIKey", "ChEMBL id", "ChEMBL activity",
+               "ChEMBL targets", "ChEMBL max phase", "ChEMBL url", "POI SMILES",
+               "warhead MW", "linker MW", "POI MW"]
     ws.append(headers)
     draw = with_images
     if draw:
@@ -476,6 +669,13 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
         ws.cell(i, 13, r.get("logp")); ws.cell(i, 14, r.get("hbd"))
         ws.cell(i, 15, r.get("hba")); ws.cell(i, 16, r.get("tpsa"))
         ws.cell(i, 17, r.get("activity_str", "")); ws.cell(i, 18, r.get("activity_category", ""))
+        ws.cell(i, 19, r.get("warhead_smiles", "")); ws.cell(i, 20, r.get("linker_smiles", ""))
+        ws.cell(i, 21, r.get("linker_length")); ws.cell(i, 22, r.get("inchikey", ""))
+        ws.cell(i, 23, r.get("chembl_id", "")); ws.cell(i, 24, r.get("chembl_activity", ""))
+        ws.cell(i, 25, r.get("chembl_targets", "")); ws.cell(i, 26, r.get("chembl_max_phase", ""))
+        ws.cell(i, 27, r.get("chembl_url", "")); ws.cell(i, 28, r.get("poi_smiles", ""))
+        ws.cell(i, 29, r.get("warhead_mw")); ws.cell(i, 30, r.get("linker_mw"))
+        ws.cell(i, 31, r.get("poi_mw"))
         if draw:
             m = Chem.MolFromSmiles(r["smiles"])
             if m is not None:
@@ -488,8 +688,20 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
     for c in range(2, len(headers) + 1):
         ws.column_dimensions[get_column_letter(c)].width = 16
     ws.column_dimensions["D"].width = 60
+    ws.column_dimensions["S"].width = 44   # warhead SMILES
+    ws.column_dimensions["T"].width = 50   # linker SMILES
+    ws.column_dimensions["V"].width = 30   # InChIKey
     wb.save(str(path))
     return len(rows)
+
+
+# region -> (RDKit highlight RGB 0-1, CSS hex for the legend dot, display label).
+# Shared by the depiction highlighting and the legend/table so colours line up.
+_REGION_COLORS = {
+    "warhead": ((0.96, 0.62, 0.62), "#f59e9e", "E3 warhead"),
+    "linker":  ((0.99, 0.81, 0.44), "#fdcd6e", "linker"),
+    "poi":     ((0.60, 0.80, 0.96), "#99ccf5", "POI ligand"),
+}
 
 
 def _warhead_label(r: dict) -> str:
@@ -501,12 +713,38 @@ def _warhead_label(r: dict) -> str:
     return f"{wh} · {tier}" if tier else wh
 
 
-def write_html(rows: list[dict], path, title: str = "Reconstructed structures") -> int:
+# A potency bin is a letter grade (A-E) or a symbol bucket (+, ++, +++, +/-).
+# '+' is not a legal CSS class character, so a badge needs a safe alias; the colour
+# ramp then runs strongest -> weakest the same way A->E does (green -> red -> grey).
+_GRADE_CLASS = {"+": "p1", "++": "p2", "+++": "p3", "++++": "p4", "+/-": "pm",
+                "\u00b1": "pm"}
+
+
+def _grade_class(cat: str) -> str:
+    """CSS-safe suffix for a potency badge class ('+++' -> 'gp3', 'A' -> 'gA')."""
+    return _GRADE_CLASS.get(cat, cat if cat.isalpha() else "x")
+
+
+def _grade_badge(cat: str) -> str:
+    """Potency pill: 'grade A' for a letter, the bare symbol for a +/++/+++ bucket."""
+    if not cat:
+        return ""
+    import html as _html
+    label = f"grade {cat}" if cat.isalpha() else cat
+    return f'<span class="grade g{_grade_class(cat)}">{_html.escape(label)}</span>'
+
+
+def write_html(rows: list[dict], path, title: str = "Reconstructed structures",
+               three_region: bool = False, legend: dict | None = None) -> int:
     """Write a self-contained interactive viewer: a responsive, density-adjustable
     grid of 2D depictions (inline SVG from RDKit) with per-structure data and rich
-    live filters (text, MW / cLogP / HBD / HBA / TPSA ranges, activity grade,
-    warhead sub-type, verified-only) plus sort. No server, no external assets.
-    Needs rdkit. Returns cards written."""
+    live filters (text, MW / cLogP / HBD / HBA / TPSA / linker-length ranges,
+    activity grade, warhead sub-type, source, verified-only, ChEMBL-linked-only)
+    plus multi-key sort, a per-card warhead/linker split, copy-SMILES, and
+    download-the-filtered-selection as CSV. A substructure-search box (SMARTS or
+    SMILES) is powered by RDKit.js loaded from a CDN -- the only part that touches
+    the network, and it degrades gracefully when offline. Everything else is
+    inline: no server, no bundled assets. Needs rdkit. Returns cards written."""
     from rdkit import Chem
     from rdkit.Chem.Draw import rdMolDraw2D
     import html as _html
@@ -517,16 +755,54 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         except (TypeError, ValueError):
             return ""
 
+    def _draw(mol, regions):
+        """2D SVG, atoms/bonds tinted by region (warhead / linker / POI) when a
+        decomposition is available, else a plain depiction."""
+        dd = rdMolDraw2D.MolDraw2DSVG(300, 220)
+        dd.drawOptions().addStereoAnnotation = True     # show (R)/(S) and wedges
+        region_of, acol = {}, {}
+        for reg, (rgb, _hex, _lab) in _REGION_COLORS.items():
+            info = (regions or {}).get(reg)
+            if info:
+                for a in info.get("atoms", []):
+                    if 0 <= a < mol.GetNumAtoms():
+                        region_of[a] = reg
+                        acol[a] = rgb
+        if acol:
+            bcol, hbonds = {}, []
+            for b in mol.GetBonds():
+                ri = region_of.get(b.GetBeginAtomIdx())
+                if ri and ri == region_of.get(b.GetEndAtomIdx()):
+                    bcol[b.GetIdx()] = _REGION_COLORS[ri][0]
+                    hbonds.append(b.GetIdx())
+            try:
+                dd.DrawMolecule(mol, highlightAtoms=list(acol), highlightBonds=hbonds,
+                                highlightAtomColors=acol, highlightBondColors=bcol)
+            except Exception:                           # noqa: BLE001
+                dd.DrawMolecule(mol)
+        else:
+            dd.DrawMolecule(mol)
+        dd.FinishDrawing()
+        return dd.GetDrawingText().replace("<?xml version='1.0' encoding='iso-8859-1'?>", "")
+
     cards = []
     warheads: dict[str, int] = {}
     cats: dict[str, int] = {}
+    n_chembl = 0
     for r in rows:
         m = Chem.MolFromSmiles(r["smiles"])
         if m is None:
             continue
-        d = rdMolDraw2D.MolDraw2DSVG(300, 220)
-        d.DrawMolecule(m); d.FinishDrawing()
-        svg = d.GetDrawingText().replace("<?xml version='1.0' encoding='iso-8859-1'?>", "")
+        if (r.get("chembl_id") or "").strip():
+            n_chembl += 1
+        regions = r.get("regions") or {}
+        # The E3 warhead highlight is reliable across degrader classes; the
+        # linker/POI split is a heuristic that does not generalise, so the default
+        # (general) view shows only the warhead. three_region=True opts into the full
+        # split for a patent where it has been validated.
+        shown = ("warhead", "linker", "poi") if three_region else ("warhead",)
+        draw_regions = {k: v for k, v in regions.items() if k in shown}
+        svg = _draw(m, draw_regions)
         v = "✅ mass-verified" if r.get("verified") else (
             "unverified" if r.get("obs_mh") is None else "✗ mass mismatch")
         whlabel = _warhead_label(r)
@@ -537,6 +813,7 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
             cats[cat] = cats.get(cat, 0) + 1
         mw, logp, hbd, hba, tpsa = (_num(r.get(k)) for k in
                                     ("mw", "logp", "hbd", "hba", "tpsa"))
+        linker = _num(r.get("linker_length"))
         meta = " · ".join(x for x in [
             _html.escape(str(r.get("patent", ""))), _html.escape(str(r.get("example", ""))),
             (f"recruiter {_html.escape(r['recruiter_e3'])}" if r.get("recruiter_e3") else ""),
@@ -547,28 +824,98 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
             (f"HBD {hbd:.0f}" if hbd != "" else ""),
             (f"HBA {hba:.0f}" if hba != "" else ""),
             (f"TPSA {tpsa:.0f}" if tpsa != "" else ""),
+            (f"linker {linker:.0f}" if linker != "" and three_region else ""),
         ] if x)
         act = _html.escape(r.get("activity_str", "") or "")
-        actbadge = (f'<span class="grade g{_html.escape(cat)}">grade {_html.escape(cat)}</span>'
-                    if cat else "")
+        actbadge = _grade_badge(cat)
         whbadge = (f'<span class="wh">{_html.escape(whlabel)}</span>' if whlabel else "")
+        source = (r.get("source") or "").strip()
+        srcbadge = (f'<span class="src">{_html.escape(source)}</span>' if source else "")
+        # three-region map (warhead / linker / POI): a colour legend tied to the
+        # highlighted depiction, plus a per-region property table with copy buttons.
+        present = [reg for reg in shown if regions.get(reg)]
+        reglegend = regtable = ""
+        if present:
+            reglegend = ('<div class="legend">' + "".join(
+                f'<span class="lg"><i class="dot {reg}"></i>{_REGION_COLORS[reg][2]}</span>'
+                for reg in present) + '</div>')
+
+            def _cell(info, key, dp=0):
+                val = info.get(key)
+                return f"{val:.{dp}f}" if isinstance(val, (int, float)) else "–"
+            trs = []
+            for reg in present:
+                info = regions[reg]
+                lab = _REGION_COLORS[reg][2]
+                if reg == "linker" and info.get("length") is not None:
+                    lab += f" ({info['length']} atoms)"
+                rsmi = _html.escape(info.get("smiles", "") or "")
+                cbtn = (f'<button class="copy mini" data-smi="{rsmi}" title="copy {reg} SMILES">copy</button>'
+                        if rsmi else "")
+                trs.append(
+                    f'<tr class="r_{reg}"><td class="rl"><i class="dot {reg}"></i>{_html.escape(lab)}</td>'
+                    f'<td>{_cell(info, "mw")}</td><td>{_cell(info, "tpsa")}</td>'
+                    f'<td>{_cell(info, "hbd")}</td><td>{_cell(info, "hba")}</td>'
+                    f'<td>{_cell(info, "logp", 1)}</td><td>{cbtn}</td></tr>')
+            # full view labels the three regions and flags the heuristic split; the
+            # default E3-only view presents the warhead alone as the reliable region.
+            summary = ('regions: warhead · linker · POI '
+                       '<span class="hint">(warhead exact; linker/POI heuristic)</span>'
+                       if three_region else
+                       'E3 warhead <span class="hint">(from recruiter SMARTS)</span>')
+            regtable = (
+                f'<details class="regions"{"" if three_region else " open"}>'
+                f'<summary>{summary}</summary>'
+                '<table class="rtab"><thead><tr><th></th><th>MW</th><th>TPSA</th>'
+                '<th>HBD</th><th>HBA</th><th>cLogP</th><th></th></tr></thead><tbody>'
+                + "".join(trs) + '</tbody></table></details>')
+        # ChEMBL bioactivity linkage (present only when --chembl was run)
+        ch_id = r.get("chembl_id") or ""
+        ch_act = r.get("chembl_activity") or ""
+        ch_tgt = r.get("chembl_targets") or ""
+        ch_url = r.get("chembl_url") or ""
+        ch_phase = str(r.get("chembl_max_phase") or "").strip()
+        chembl_block = ""
+        if ch_id:
+            link = (f'<a href="{_html.escape(ch_url)}" target="_blank" rel="noopener">{_html.escape(ch_id)}</a>'
+                    if ch_url else _html.escape(ch_id))
+            phase = (f' <span class="phase">phase {_html.escape(ch_phase.rstrip(".0") or ch_phase)}</span>'
+                     if ch_phase and ch_phase not in ("0", "0.0", "None") else "")
+            bits = [f'ChEMBL {link}{phase}']
+            if ch_act:
+                bits.append(_html.escape(ch_act))
+            if ch_tgt:
+                bits.append("→ " + _html.escape(ch_tgt))
+            chembl_block = '<div class="chembl">' + " · ".join(bits) + "</div>"
         hay = _html.escape(" ".join(str(r.get(k, "")) for k in
                                     ("patent", "example", "recruiter_e3", "warhead",
                                      "warhead_tier", "activity_str", "activity_category",
-                                     "smiles")).lower())
+                                     "source", "inchikey", "chembl_id", "chembl_activity",
+                                     "chembl_targets", "smiles")).lower())
+        esmi = _html.escape(r["smiles"])
         cards.append(
-            f'<div class="card" data-hay="{hay}" '
+            f'<div class="card" data-hay="{hay}" data-smi="{esmi}" '
+            f'data-patent="{_html.escape(str(r.get("patent", "")))}" '
+            f'data-example="{_html.escape(str(r.get("example", "")))}" '
+            f'data-recruiter="{_html.escape(r.get("recruiter_e3", "") or "")}" '
+            f'data-act="{act}" data-ikey="{_html.escape(r.get("inchikey", "") or "")}" '
+            f'data-chembl="{_html.escape(ch_id)}" data-chtgt="{_html.escape(ch_tgt)}" '
             f'data-mw="{mw}" data-logp="{logp}" data-hbd="{hbd}" '
-            f'data-hba="{hba}" data-tpsa="{tpsa}" '
+            f'data-hba="{hba}" data-tpsa="{tpsa}" data-linker="{linker}" '
             f'data-wh="{_html.escape(whlabel)}" data-cat="{_html.escape(cat)}" '
+            f'data-src="{_html.escape(source)}" '
             f'data-ver="{1 if r.get("verified") else 0}">'
             f'<div class="svg">{svg}</div>'
-            f'<div class="meta">{meta}</div>'
+            + reglegend
+            + f'<div class="meta">{meta}</div>'
             f'<div class="badges"><span class="badge {"ok" if r.get("verified") else "no"}">{v}</span>'
-            f'{whbadge}{actbadge}</div>'
+            f'{whbadge}{actbadge}{srcbadge}</div>'
             + (f'<div class="props">{props}</div>' if props else "")
             + (f'<div class="act">{act}</div>' if act else "")
-            + f'<input class="smi" readonly value="{_html.escape(r["smiles"])}">'
+            + chembl_block
+            + regtable
+            + f'<div class="smirow"><input class="smi" readonly value="{esmi}">'
+            f'<button class="copy" data-smi="{esmi}">copy</button></div>'
             f'</div>')
 
     wh_opts = "".join(
@@ -577,13 +924,36 @@ def write_html(rows: list[dict], path, title: str = "Reconstructed structures") 
         for k, n in sorted(warheads.items()))
     if not wh_opts:
         wh_opts = '<span class="muted">none detected</span>'
-    cat_opts = "".join(f'<option value="{_html.escape(c)}">grade {_html.escape(c)} ({cats[c]})</option>'
-                       for c in sorted(cats))
+    cat_opts = "".join(
+        f'<option value="{_html.escape(c)}">'
+        f'{_html.escape(("grade " + c) if c.isalpha() else c)} ({cats[c]})</option>'
+        for c in sorted(cats))
 
+    chembl_ctrl = (f'<label class="grp"><input type="checkbox" id="chonly"> '
+                   f'ChEMBL-linked only <span class="n">({n_chembl})</span></label>'
+                   if n_chembl else "")
+    # grading key: what each A/B/C or +/++/+++ bin means in THIS patent, shown once.
+    # Only the bins actually present on the cards are listed, each with its colour.
+    legend_key = ""
+    if legend:
+        items = []
+        for g in sorted(k for k in legend if k in cats):
+            desc = re.sub(r"DC\s?so", "DC50", (legend[g].get("desc") or "").strip(),
+                          flags=re.I)
+            if desc:
+                items.append(f'<span class="grade g{_grade_class(g)}">'
+                             f'{_html.escape(("grade " + g) if g.isalpha() else g)}'
+                             f'</span> {_html.escape(desc)}')
+        if items:
+            legend_key = ('<div class="gradekey"><b>grading key</b>'
+                          + "".join(f'<span class="gk">{it}</span>' for it in items)
+                          + "</div>")
     doc = _HTML_TMPL.replace("__TITLE__", _html.escape(title)) \
+                    .replace("__LEGEND_KEY__", legend_key) \
                     .replace("__N__", str(len(cards))) \
                     .replace("__WH_OPTS__", wh_opts) \
                     .replace("__CAT_OPTS__", cat_opts) \
+                    .replace("__CHEMBL_CTRL__", chembl_ctrl) \
                     .replace("__CARDS__", "\n".join(cards))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(doc)
@@ -598,10 +968,6 @@ _HTML_TMPL = """<!DOCTYPE html>
  :root{color-scheme:light dark;--card-min:320px}
  *{box-sizing:border-box}
  body{font:14px/1.45 system-ui,sans-serif;margin:0;padding:1rem;background:#fafafa;color:#111}
- @media(prefers-color-scheme:dark){body{background:#15161a;color:#e8e8ea}
-   .card,.panel{background:#1e1f25;border-color:#2b2d36}
-   .smi{background:#111;color:#ddd;border-color:#333}
-   .bar input,.bar select{background:#111;color:#e8e8ea;border-color:#333}}
  h1{font-size:1.15rem;margin:.2rem 0}
  .bar{position:sticky;top:0;z-index:5;background:inherit;padding:.5rem 0;display:flex;
       gap:.6rem;align-items:center;flex-wrap:wrap}
@@ -611,48 +977,134 @@ _HTML_TMPL = """<!DOCTYPE html>
  .grp input[type=number]{width:4.3rem}
  .panel{border:1px solid #e3e3e6;border-radius:10px;background:#fff;padding:.6rem .8rem;
         margin:.4rem 0;display:flex;gap:1rem;flex-wrap:wrap;align-items:flex-start}
- .panel h3{font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;opacity:.6;margin:0 0 .3rem}
+ .panel h3{font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:#5a5a62;margin:0 0 .3rem}
  .col{display:flex;flex-direction:column;gap:.35rem}
  .chk{display:flex;gap:.3rem;align-items:center;font-size:.82rem;cursor:pointer}
- .chk .n{opacity:.5}
+ .chk .n{opacity:.7}
  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--card-min),1fr));
        gap:.8rem;margin-top:.6rem}
  .card{border:1px solid #e3e3e6;border-radius:10px;padding:.6rem;background:#fff;
        display:flex;flex-direction:column;gap:.4rem}
- .svg svg{width:100%;height:auto}
- .meta{font-size:.82rem;opacity:.8}
- .props{font:12px ui-monospace,monospace;opacity:.85}
+ /* molecules are drawn as a dark skeleton on a transparent canvas, so they are
+    illegible on a dark card; pin a white tile under every depiction in both
+    themes so structures always read dark-on-white. */
+ .svg{background:#fff;border:1px solid #e7e7ea;border-radius:8px;padding:.35rem}
+ .svg svg{width:100%;height:auto;display:block}
+ .meta{font-size:.82rem;color:#45464d}
+ .props{font:12px ui-monospace,monospace;color:#30313a}
  .badges{display:flex;gap:.35rem;flex-wrap:wrap}
- .badge,.grade,.wh{font-size:.7rem;font-weight:600;padding:.1rem .5rem;border-radius:999px}
+ .badge,.grade,.wh,.src{font-size:.7rem;font-weight:600;padding:.1rem .5rem;border-radius:999px}
  .badge.ok{background:#d8f5de;color:#136a2e}.badge.no{background:#f0e6c8;color:#6a4e13}
  .wh{background:#e2e8ff;color:#2a3a8c}
+ .src{background:#eceff1;color:#555;text-transform:uppercase;font-size:.62rem;letter-spacing:.03em}
  .grade{background:#eee;color:#444}
  .grade.gA{background:#d8f5de;color:#136a2e}.grade.gB{background:#e8f3cf;color:#4a6a13}
  .grade.gC{background:#fdeccd;color:#8a5a13}.grade.gD{background:#f7dada;color:#8a2020}
+ .grade.gE{background:#f7dada;color:#8a2020}
+ .grade.gp3{background:#d8f5de;color:#136a2e}.grade.gp4{background:#cdeedd;color:#0f5a3c}
+ .grade.gp2{background:#fdeccd;color:#8a5a13}.grade.gp1{background:#f7dada;color:#8a2020}
+ .grade.gpm{background:#ededf0;color:#6a6a72}
+ .gradekey{margin:0 0 .6rem;font-size:.78rem;color:#555}
+ .gradekey b{display:block;color:#333;margin:0 0 .25rem;text-transform:uppercase;letter-spacing:.03em;font-size:.7rem}
+ .gradekey .gk{display:block;margin:.18rem 0;line-height:1.5}
  .act{font-size:.8rem;font-weight:600}
- .smi{font:12px ui-monospace,monospace;border:1px solid #ddd;border-radius:6px;padding:.3rem;width:100%}
- .count{opacity:.7;font-size:.85rem;margin-left:auto}
- .muted{opacity:.5;font-size:.82rem}
+ .chembl{font-size:.78rem;background:#eef6ff;border-radius:6px;padding:.25rem .45rem;line-height:1.35}
+ .chembl a{color:#1763c7;text-decoration:none;font-weight:600}
+ .phase{font-size:.64rem;font-weight:700;background:#dfe9ff;color:#24408c;padding:.02rem .35rem;border-radius:999px}
+ @media(prefers-color-scheme:dark){.chembl{background:#17202e}.chembl a{color:#6fb0ff}
+   .phase{background:#223055;color:#bcd0ff}}
+ .decomp{font-size:.78rem;border-top:1px dashed #0003;padding-top:.3rem}
+ .decomp summary{cursor:pointer;opacity:.82;user-select:none}
+ .drow{display:flex;gap:.4rem;align-items:center;margin-top:.3rem}
+ .drow .dk{flex:0 0 5.4rem;opacity:.75;font-size:.72rem;text-transform:uppercase;letter-spacing:.03em}
+ .drow .dc{flex:1;font:11px ui-monospace,monospace;word-break:break-all;background:#0001;
+           border-radius:4px;padding:.15rem .3rem}
+ /* region map: legend chips + per-region property table */
+ .legend{display:flex;gap:.55rem;flex-wrap:wrap;font-size:.7rem;opacity:.9;margin:.1rem 0 .25rem}
+ .lg{display:inline-flex;gap:.25rem;align-items:center;white-space:nowrap}
+ .dot{width:.72rem;height:.72rem;border-radius:3px;display:inline-block;flex:0 0 auto;
+      border:1px solid #0002}
+ .dot.warhead{background:#f59e9e}
+ .dot.linker{background:#fdcd6e}
+ .dot.poi{background:#99ccf5}
+ .regions{font-size:.78rem;border-top:1px dashed #0003;padding-top:.3rem}
+ .regions summary{cursor:pointer;opacity:.82;user-select:none}
+ .regions .hint{opacity:.6;font-size:.68rem;font-weight:400}
+ .rtab{width:100%;border-collapse:collapse;margin-top:.3rem;font:11px ui-monospace,monospace}
+ .rtab th{text-align:right;opacity:.55;padding:.1rem .3rem;font-size:10px;font-weight:600}
+ .rtab td{text-align:right;padding:.16rem .3rem;border-top:1px solid #0001}
+ .rtab td.rl{text-align:left;white-space:nowrap}
+ .rtab td.rl .dot{vertical-align:-1px;margin-right:.3rem}
+ .smirow{display:flex;gap:.35rem;align-items:stretch}
+ .smi{font:12px ui-monospace,monospace;border:1px solid #ddd;border-radius:6px;padding:.3rem;flex:1;min-width:0}
+ .copy{cursor:pointer;border:1px solid #ccc;border-radius:6px;background:#f2f3f5;color:#333;
+       font:inherit;font-size:.72rem;padding:.2rem .5rem;white-space:nowrap}
+ .copy.mini{font-size:.66rem;padding:.1rem .4rem}
+ .copy.ok{background:#d8f5de;color:#136a2e;border-color:#9ad8a9}
+ @media(prefers-color-scheme:dark){.copy{background:#2a2c34;color:#ddd;border-color:#3a3c44}
+   .drow .dc{background:#0004}}
+ .count{opacity:.85;font-size:.85rem;margin-left:auto}
+ .muted{opacity:.7;font-size:.82rem}
+ #sstat{font-size:.72rem;opacity:.75}
+ #smarts.bad{border-color:#d66;background:#fbe9e9}
  button.link{background:none;border:none;color:inherit;text-decoration:underline;
-             cursor:pointer;font:inherit;opacity:.7;padding:0}
+             cursor:pointer;font:inherit;opacity:.82;padding:0}
+ button.act-btn{cursor:pointer;border:1px solid #ccc;border-radius:6px;background:#f2f3f5;
+                color:#333;font:inherit;font-size:.82rem;padding:.35rem .6rem}
+ @media(prefers-color-scheme:dark){button.act-btn{background:#2a2c34;color:#ddd;border-color:#3a3c44}}
+ /* phones: tighter margins, one roomy column, bigger tap targets, no sticky bars
+    eating the short viewport */
+ @media(max-width:560px){
+   body{padding:.6rem}
+   .bar{position:static}
+   .bar input,.bar select,button.act-btn{padding:.5rem .6rem;font-size:16px}
+   #q,#smarts{flex:1 1 100%}
+   .grp input[type=number]{width:3.6rem}
+   .grid{grid-template-columns:1fr;gap:1rem}
+   .copy{padding:.4rem .6rem}
+   .count{margin-left:0}
+ }
+ /* dark mode LAST, so these overrides beat the base light rules above (equal
+    specificity -> later source wins). The structure .svg tiles stay white on
+    purpose so molecules read dark-on-white in either theme. */
+ @media(prefers-color-scheme:dark){
+   body{background:#15161a;color:#e8e8ea}
+   .card,.panel{background:#1e1f25;border-color:#2b2d36}
+   .smi{background:#111;color:#ddd;border-color:#333}
+   .bar input,.bar select{background:#15161a;color:#e8e8ea;border-color:#3a3c44}
+   .meta{color:#c2c2cc}.props{color:#d2d2db}.panel h3{color:#c3c3ce}
+   .gradekey{color:#b7b7c0}.gradekey b{color:#d6d6de}
+   .grade{background:#2a2b33;color:#d8d8de}.src{background:#2a2b33;color:#c7c7cf}
+   .svg{border-color:#3a3c44}
+   .regions{border-top-color:#ffffff24}.rtab td{border-top-color:#ffffff1a}.dot{border-color:#fff3}
+ }
 </style></head><body>
 <h1>__TITLE__</h1>
+__LEGEND_KEY__
 <div class="bar">
- <input id="q" placeholder="search: patent, example, recruiter, warhead, activity, SMILES…">
+ <input id="q" placeholder="search: patent, example, recruiter, warhead, activity, InChIKey, SMILES…">
  <select id="cat"><option value="">activity: any grade</option>__CAT_OPTS__
   <option value="__none__">ungraded</option></select>
  <label class="grp"><input type="checkbox" id="vonly"> verified only</label>
+ __CHEMBL_CTRL__
  <select id="sort">
   <option value="doc">sort: as in patent</option>
   <option value="mw">MW &uarr;</option><option value="mwd">MW &darr;</option>
   <option value="tpsa">TPSA &uarr;</option><option value="tpsad">TPSA &darr;</option>
   <option value="hbd">HBD &uarr;</option><option value="hbdd">HBD &darr;</option>
   <option value="logp">cLogP &uarr;</option><option value="logpd">cLogP &darr;</option>
+  <option value="linker">linker &uarr;</option><option value="linkerd">linker &darr;</option>
   <option value="cat">activity grade</option>
  </select>
  <label class="grp">density <input type="range" id="dens" min="200" max="460" step="20" value="320"></label>
  <button class="link" id="reset">reset</button>
  <span class="count"><span id="shown">__N__</span>/__N__</span>
+</div>
+<div class="bar">
+ <input id="smarts" placeholder="substructure (SMARTS or SMILES), e.g. O=C1CCC(=O)N1  or  c1ccccc1" disabled>
+ <span id="sstat">loading substructure engine…</span>
+ <button class="act-btn" id="dlcsv">download visible (CSV)</button>
+ <button class="act-btn" id="copyall">copy visible SMILES</button>
 </div>
 <div class="panel">
  <div class="col"><h3>Properties (min / max)</h3>
@@ -666,6 +1118,8 @@ _HTML_TMPL = """<!DOCTYPE html>
        <input type="number" class="rng" data-k="hba" data-b="hi" placeholder="max"></div>
   <div class="grp">TPSA <input type="number" class="rng" data-k="tpsa" data-b="lo" placeholder="min">
        <input type="number" class="rng" data-k="tpsa" data-b="hi" placeholder="max"></div>
+  <div class="grp">linker <input type="number" class="rng" data-k="linker" data-b="lo" placeholder="min">
+       <input type="number" class="rng" data-k="linker" data-b="hi" placeholder="max"></div>
  </div>
  <div class="col"><h3>Warhead sub-type</h3>__WH_OPTS__
   <button class="link" id="whclear">clear warhead filter</button></div>
@@ -678,9 +1132,31 @@ __CARDS__
  const q=document.getElementById('q'),vonly=document.getElementById('vonly'),
        sort=document.getElementById('sort'),cat=document.getElementById('cat'),
        dens=document.getElementById('dens'),shown=document.getElementById('shown'),
+       smarts=document.getElementById('smarts'),sstat=document.getElementById('sstat'),
+       chonly=document.getElementById('chonly'),
        rngs=[...document.querySelectorAll('.rng')],
        whf=[...document.querySelectorAll('.whf')];
  const num=(c,k)=>{const v=parseFloat(c.dataset[k]);return isNaN(v)?null:v;};
+ // --- substructure matching (RDKit.js, loaded lazily; filter disabled until ready) ---
+ let RDKit=null, qmol=null, subActive=false;
+ const molCache=new WeakMap();
+ function getMol(c){let m=molCache.get(c);if(m===undefined){
+   try{m=RDKit.get_mol(c.dataset.smi);}catch(e){m=null;}molCache.set(c,m);}return m;}
+ function buildQuery(){
+   if(qmol){qmol.delete();qmol=null;}
+   const s=smarts.value.trim();subActive=false;smarts.classList.remove('bad');
+   if(!s||!RDKit)return;
+   let qm=null;
+   try{qm=RDKit.get_qmol(s);}catch(e){qm=null;}
+   if(!qm||!qm.is_valid||!qm.is_valid()){
+     try{qm=RDKit.get_mol(s);}catch(e){qm=null;}}   // fall back to SMILES query
+   if(!qm||(qm.is_valid&&!qm.is_valid())){if(qm)qm.delete();smarts.classList.add('bad');return;}
+   qmol=qm;subActive=true;}
+ function subMatch(c){
+   if(!subActive||!qmol)return true;
+   const m=getMol(c);if(!m)return false;
+   try{const r=JSON.parse(m.get_substruct_match(qmol));
+       return r&&r.atoms&&r.atoms.length>0;}catch(e){return false;}}
  function apply(){
    const t=q.value.trim().toLowerCase(),vo=vonly.checked,cv=cat.value;
    const whsel=whf.filter(x=>x.checked).map(x=>x.value);
@@ -690,12 +1166,14 @@ __CARDS__
    let n=0;
    for(const c of cards){
      let ok=(!t||c.dataset.hay.includes(t))&&(!vo||c.dataset.ver==='1');
+     if(ok&&chonly&&chonly.checked)ok=!!c.dataset.chembl;
      if(ok&&cv)ok=(cv==='__none__')?!c.dataset.cat:(c.dataset.cat===cv);
      if(ok&&whsel.length)ok=whsel.includes(c.dataset.wh);
      if(ok)for(const k in bounds){const val=num(c,k);
        if(val===null){ok=false;break;}
        if(bounds[k].lo!=null&&val<bounds[k].lo){ok=false;break;}
        if(bounds[k].hi!=null&&val>bounds[k].hi){ok=false;break;}}
+     if(ok&&subActive)ok=subMatch(c);
      c.style.display=ok?'':'none';if(ok)n++;}
    shown.textContent=n;
    const s=[...cards],key=sort.value.replace(/d$/,''),desc=/d$/.test(sort.value);
@@ -705,13 +1183,55 @@ __CARDS__
      return desc?y-x:x-y;});
    for(const c of s)grid.appendChild(c);
  }
+ function runSub(){buildQuery();apply();}
  dens.oninput=()=>{document.documentElement.style.setProperty('--card-min',dens.value+'px');};
  document.getElementById('whclear').onclick=()=>{whf.forEach(x=>x.checked=false);apply();};
  document.getElementById('reset').onclick=()=>{q.value='';cat.value='';vonly.checked=false;
    sort.value='doc';rngs.forEach(r=>r.value='');whf.forEach(x=>x.checked=false);
+   if(chonly)chonly.checked=false;
+   smarts.value='';smarts.classList.remove('bad');buildQuery();
    dens.value=320;dens.oninput();apply();};
- for(const el of [q,vonly,sort,cat,...rngs,...whf])
+ for(const el of [q,vonly,sort,cat,...rngs,...whf,chonly].filter(Boolean))
    el.addEventListener(el.tagName==='INPUT'&&el.type!=='checkbox'?'input':'change',apply);
+ // --- copy to clipboard (per-card + per-fragment), event-delegated ---
+ function copyText(txt,btn){
+   const done=()=>{if(btn){const o=btn.textContent;btn.textContent='copied';btn.classList.add('ok');
+     setTimeout(()=>{btn.textContent=o;btn.classList.remove('ok');},1100);}};
+   if(navigator.clipboard&&navigator.clipboard.writeText){
+     navigator.clipboard.writeText(txt).then(done,()=>fallback(txt,done));}
+   else fallback(txt,done);}
+ function fallback(txt,done){const ta=document.createElement('textarea');ta.value=txt;
+   ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();
+   try{document.execCommand('copy');done();}catch(e){}document.body.removeChild(ta);}
+ document.addEventListener('click',e=>{const b=e.target.closest('.copy');
+   if(b&&b.dataset.smi!==undefined)copyText(b.dataset.smi,b);});
+ // --- export visible selection (#10) ---
+ const COLS=['patent','example','source','ver','recruiter','wh','linker','mw','logp',
+             'hbd','hba','tpsa','cat','act','ikey','chembl','chtgt','smi'];
+ const HDR=['patent','example','source','verified','recruiter','warhead','linker_length',
+            'MW','cLogP','HBD','HBA','TPSA','activity_grade','activity','InChIKey',
+            'ChEMBL_id','ChEMBL_targets','SMILES'];
+ const esc=v=>{v=(v==null?'':String(v));return /[",\\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
+ function visible(){return cards.filter(c=>c.style.display!=='none');}
+ document.getElementById('dlcsv').onclick=()=>{
+   const vis=visible();if(!vis.length){alert('nothing visible to export');return;}
+   const lines=[HDR.join(',')];
+   for(const c of vis)lines.push(COLS.map(k=>esc(k==='ver'?(c.dataset.ver==='1'?'yes':''):c.dataset[k])).join(','));
+   const blob=new Blob([lines.join('\\n')],{type:'text/csv'}),u=URL.createObjectURL(blob);
+   const a=document.createElement('a');a.href=u;a.download='reconstructions_filtered.csv';
+   document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(u);};
+ document.getElementById('copyall').onclick=()=>{
+   const vis=visible();if(!vis.length){return;}
+   copyText(vis.map(c=>c.dataset.smi).join('\\n'),document.getElementById('copyall'));};
  apply();
+ // load RDKit.js (WASM) for substructure search; stays disabled/offline-safe if it fails
+ (function(){const s=document.createElement('script');
+   s.src='https://unpkg.com/@rdkit/rdkit/dist/RDKit_minimal.js';
+   s.onload=()=>{if(!window.initRDKitModule){sstat.textContent='substructure engine unavailable';return;}
+     window.initRDKitModule().then(m=>{RDKit=m;smarts.disabled=false;
+       sstat.textContent='substructure search ready';
+       smarts.addEventListener('input',runSub);}).catch(()=>{sstat.textContent='substructure engine failed to load';});};
+   s.onerror=()=>{sstat.textContent='substructure search needs network (offline)';};
+   document.head.appendChild(s);})();
 </script>
 </body></html>"""
