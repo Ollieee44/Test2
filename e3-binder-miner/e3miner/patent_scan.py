@@ -116,35 +116,82 @@ def _date_of(d: dict) -> str:
     return str(pd)[:10]
 
 
+# Publication KIND CODES to try, most common first, when a number arrives WITHOUT
+# one -- the usual case for a filename-derived or hand-typed number. SureChEMBL
+# (unlike the Google Patents fallback) is keyed by the full UCID incl. kind code and
+# is the source that carries the LeadMine structures and the table images the
+# reconstruction needs, so resolving the code is what lets a bare number scan fully.
+_KIND_CODES = ("A1", "A2", "A", "B1", "B2", "B", "A3", "U1")
+
+
+def _has_kind(uc: str) -> bool:
+    return bool(re.search(r"-[A-Z]\d?$", uc or ""))
+
+
+def _surechembl_text(http, uc: str):
+    """``(text, doc)`` from SureChEMBL for a full UCID, or ``(None, None)``."""
+    try:
+        d = http.json(_GET_PATENT.format(uc))
+    except Exception as e:                              # noqa: BLE001
+        log.debug("surechembl get_patent %s failed: %s", uc, e)
+        return None, None
+    if isinstance(d, dict):
+        text = " ".join(p for p in (_flat(d.get(k)) for k in _SECTION_KEYS) if p)
+        if text.strip():
+            return text, d
+    return None, None
+
+
 def fetch_patent_text(http, patent_number: str):
-    """Return ``(text, meta)`` for a publication number. ``meta`` carries the
-    patent id, resolved UCID, title, assignee, date, which source the text came
-    from (``surechembl`` / ``google_patents`` / ``none``) and the character count.
-    ``text`` is '' when neither source yields anything."""
+    """Return ``(text, meta)`` for a publication number. ``meta`` carries the patent
+    id, the UCID that actually resolved, title, assignee, date, which source the text
+    came from (``surechembl`` / ``google_patents`` / ``none``), the character count,
+    and -- on failure -- an actionable ``note``. ``text`` is '' when nothing resolves.
+
+    A number without a kind code (e.g. ``WO2025101942`` from a PDF filename) is
+    resolved by trying the common codes against SureChEMBL, so a folder/manual scan
+    lands on the rich SureChEMBL source instead of silently dropping to the weaker
+    Google Patents text (or nothing)."""
     uc = ucid(patent_number)
     meta = {"patent": patent_number, "ucid": uc, "title": "", "assignee": "",
             "date": "", "text_source": "none", "chars": 0}
+    tried = []
 
+    # 1) SureChEMBL, resolving the kind code when the number lacks one.
     if uc:
-        try:
-            d = http.json(_GET_PATENT.format(uc))
-        except Exception as e:                          # noqa: BLE001
-            log.debug("surechembl get_patent %s failed: %s", uc, e)
-            d = None
-        if isinstance(d, dict):
-            text = " ".join(p for p in (_flat(d.get(k)) for k in _SECTION_KEYS) if p)
-            if text.strip():
-                meta.update(title=_title_of(d), assignee=_assignee_of(d),
+        candidates = [uc] if _has_kind(uc) else [f"{uc}-{k}" for k in _KIND_CODES]
+        for cand in candidates:
+            tried.append(cand)
+            text, d = _surechembl_text(http, cand)
+            if text:
+                meta.update(ucid=cand, title=_title_of(d), assignee=_assignee_of(d),
                             date=_date_of(d), text_source="surechembl", chars=len(text))
                 return text, meta
 
-    # Fallback: Google Patents page (publication number without separators).
+    # 2) Google Patents fallback (text only; no LeadMine/images). Try the bare number
+    #    and, when no kind code was given, an A1 variant.
     from . import patent_text
-    pn = (patent_number or "").replace("-", "").replace(" ", "").upper()
-    text = patent_text.fetch_text(http, pn)
-    if text.strip():
-        meta.update(text_source="google_patents", chars=len(text))
-        return text, meta
+    base = (patent_number or "").replace("-", "").replace(" ", "").upper()
+    has_kind_plain = bool(re.search(r"\d[A-Z]\d?$", base))
+    gp = [base] if has_kind_plain else [base, f"{base}A1"]
+    for pn in gp:
+        try:
+            text = patent_text.fetch_text(http, pn)
+        except Exception as e:                          # noqa: BLE001
+            log.debug("google patents %s failed: %s", pn, e)
+            continue
+        if text and text.strip():
+            meta.update(ucid=ucid(pn) or meta["ucid"], text_source="google_patents",
+                        chars=len(text))
+            return text, meta
+
+    # 3) Nothing resolved -- say what was tried and how to fix it.
+    hint = base if has_kind_plain else f"{base}A1"
+    meta["note"] = (
+        "no full text from SureChEMBL or Google Patents"
+        + (f" (tried {', '.join(tried[:4])} …)" if tried else "")
+        + f". Re-run with the full publication number including its kind code, "
+          f"e.g. {hint}.")
     return "", meta
 
 
@@ -187,7 +234,8 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
     if not text:
         return {**meta, "flagged": False, "e3": [], "signatures": [],
                 "example_counts": {},
-                "note": "no full text available from SureChEMBL or Google Patents"}
+                "note": meta.get("note")
+                or "no full text available from SureChEMBL or Google Patents"}
     res = scan_document(text)
     sigs = [{"e3": e, "label": lab, "primary": prim}
             for (e, lab, prim) in res.get("signatures", [])]

@@ -1694,6 +1694,48 @@ def test_markush_find_tables_and_merge():
     assert new["source"] == "markush-image" and "Table 1" in new["note"]
 
 
+def test_fetch_patent_text_kind_code_resolution():
+    """A number without a kind code resolves to the SureChEMBL publication by probing
+    the common codes (A1 first); a number nothing resolves for returns an actionable
+    note naming the fix. Fully mocked -- no network."""
+    from e3miner import patent_scan as ps, patent_text
+
+    class FakeHttp:
+        def __init__(self):
+            self.calls = []
+
+        def json(self, url):
+            self.calls.append(url)
+            if url.endswith("WO-2025101942-A1"):
+                return {"title": "KAT6 TARGETING COMPOUNDS", "abstract_text": "ab",
+                        "description": "a degrader description", "claims": "claim 1"}
+            raise RuntimeError("404")
+
+    h = FakeHttp()
+    txt, meta = ps.fetch_patent_text(h, "WO2025101942")
+    assert meta["text_source"] == "surechembl"
+    assert meta["ucid"] == "WO-2025101942-A1" and txt
+    assert h.calls and h.calls[0].endswith("WO-2025101942-A1")   # A1 tried first
+
+    # a full number is a single direct lookup (no kind-code probing)
+    h2 = FakeHttp()
+    _t, m2 = ps.fetch_patent_text(h2, "WO2025101942A1")
+    assert m2["text_source"] == "surechembl" and len(h2.calls) == 1
+
+    # nothing resolves -> actionable note; stub the Google fallback to avoid network
+    orig = patent_text.fetch_text
+    patent_text.fetch_text = lambda *a, **k: ""
+    try:
+        class Dead:
+            def json(self, url):
+                raise RuntimeError("404")
+        txt3, m3 = ps.fetch_patent_text(Dead(), "WO2025101942")
+    finally:
+        patent_text.fetch_text = orig
+    assert txt3 == "" and m3["text_source"] == "none"
+    assert "kind code" in m3["note"] and "WO2025101942A1" in m3["note"]
+
+
 def test_markush_smiles_engine():
     """SMILES-level generic-core engine: molzip assembly, core/variable decomposition
     round-trip, and mass-gated enumeration over fragment SMILES -- the path used when
