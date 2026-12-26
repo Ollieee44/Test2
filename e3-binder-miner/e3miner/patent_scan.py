@@ -356,6 +356,15 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
                 if rc and rc.get("results"):
                     rc["with_image_activity"] = table_activity.merge_onto_results(
                         rc["results"], img_act)
+                    # Surface the OCR'd grades in the EXPORTED activity columns
+                    # (csv/sdf/xlsx/html read activity_str/activity_category), using
+                    # them only where the text carried no inline activity.
+                    for row in rc["results"]:
+                        ia = row.get("image_activity") or {}
+                        if ia and not (row.get("activity_str") or "").strip():
+                            row["activity_str"] = row.get("image_activity_str", "")
+                            row["activity_category"] = ia.get("DC50") or ia.get("Dmax") or ""
+                            row["activity_source"] = "image-ocr"
         except Exception as e:                          # noqa: BLE001
             log.warning("image-table activity failed for %s: %s", patent_number, e)
     return out
