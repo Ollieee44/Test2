@@ -325,8 +325,14 @@ def analyze(http, patent_number: str, reconstruct: bool = False,
                 rc["total"] = len(rc["results"])
                 # reconstruct the image-only structures by mass-gated enumeration
                 # against this patent's scaffold (when one is registered in SERIES).
-                ser = (markush.SERIES.get(patent_number)
-                       or markush.SERIES.get((meta.get("ucid") or "")))
+                # Try the raw input, the UCID, and the UCID without separators --
+                # SERIES is keyed by the full publication number (e.g.
+                # "WO2025101942A1"), so a scan that resolved from a bare
+                # "WO2025101942" must also match on the kind-coded form.
+                uc = meta.get("ucid") or ""
+                ser = next((markush.SERIES[k] for k in
+                            (patent_number, uc, uc.replace("-", ""))
+                            if k and k in markush.SERIES), None)
                 if ser:
                     masses = {ex: info.get("obs_mh") for ex, info in roster.items()}
                     # authoritative: recorded Y1 identity, mass-confirmed; fall back to
