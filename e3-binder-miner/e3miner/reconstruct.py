@@ -442,6 +442,19 @@ def _analyse(smiles: str) -> dict:
                 out["linker_mw"] = lk.get("mw")
                 out["poi_mw"] = poi.get("mw")
                 out["poi_tpsa"] = poi.get("tpsa")
+                # Full E3-binder-alone profile (computed per region, previously only
+                # MW survived to the output): the recruiter fragment's own cLogP, H-bond
+                # donors/acceptors, TPSA, heavy-atom count and InChIKey.
+                out["warhead_logp"] = wh.get("logp")
+                out["warhead_hbd"] = wh.get("hbd")
+                out["warhead_hba"] = wh.get("hba")
+                out["warhead_tpsa"] = wh.get("tpsa")
+                out["warhead_heavy"] = wh.get("heavy")
+                if wh.get("smiles"):
+                    try:
+                        out["warhead_inchikey"] = chem.from_smiles(wh["smiles"]).inchikey
+                    except Exception:                       # noqa: BLE001
+                        out["warhead_inchikey"] = ""
         return out
     except Exception as e:                      # noqa: BLE001
         log.debug("chem analyse failed: %s", e)
@@ -623,6 +636,8 @@ _EXPORT_FIELDS = ["patent", "example", "smiles", "source", "obs_mh", "calc_mh",
                   "verified", "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
                   "warhead_smiles", "linker_smiles", "poi_smiles", "linker_length",
                   "warhead_mw", "linker_mw", "poi_mw",
+                  "warhead_logp", "warhead_hbd", "warhead_hba", "warhead_tpsa",
+                  "warhead_heavy", "warhead_inchikey",
                   "mw", "logp", "hba", "hbd", "tpsa", "inchikey", "activity_str",
                   "activity_category", "chembl_id", "chembl_activity",
                   "chembl_targets", "chembl_url", "chembl_max_phase"]
@@ -641,7 +656,10 @@ def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
             for k in ("source", "obs_mh", "calc_mh", "verified", "stereo_kept",
                       "recruiter_e3", "warhead", "warhead_tier", "warhead_smiles",
                       "linker_smiles", "poi_smiles", "linker_length", "warhead_mw",
-                      "linker_mw", "poi_mw", "mw", "logp", "hbd",
+                      "linker_mw", "poi_mw",
+                      "warhead_logp", "warhead_hbd", "warhead_hba", "warhead_tpsa",
+                      "warhead_heavy", "warhead_inchikey",
+                      "mw", "logp", "hbd",
                       "hba", "tpsa", "inchikey", "activity_str", "activity_category",
                       "chembl_id", "chembl_activity", "chembl_targets", "chembl_url",
                       "chembl_max_phase"):
@@ -649,7 +667,8 @@ def export_rows(results_by_patent: list[tuple[str, dict]]) -> list[dict]:
             row["verified"] = bool(row.get("verified"))
             row["stereo_kept"] = bool(row.get("stereo_kept"))
             for k in ("source", "recruiter_e3", "warhead", "warhead_tier",
-                      "warhead_smiles", "linker_smiles", "poi_smiles", "inchikey",
+                      "warhead_smiles", "warhead_inchikey", "linker_smiles",
+                      "poi_smiles", "inchikey",
                       "activity_str", "activity_category", "chembl_id",
                       "chembl_activity", "chembl_targets", "chembl_url",
                       "chembl_max_phase"):
@@ -676,13 +695,19 @@ def write_sdf(rows: list[dict], path) -> int:
                          "linker_smiles": "linker_SMILES", "poi_smiles": "POI_SMILES",
                          "linker_length": "linker_length", "warhead_mw": "warhead_MW",
                          "linker_mw": "linker_MW", "poi_mw": "POI_MW",
+                         "warhead_logp": "warhead_cLogP", "warhead_hbd": "warhead_HBD",
+                         "warhead_hba": "warhead_HBA", "warhead_tpsa": "warhead_TPSA",
+                         "warhead_heavy": "warhead_heavy_atoms",
+                         "warhead_inchikey": "warhead_InChIKey",
                          "inchikey": "InChIKey", "chembl_id": "ChEMBL_ID",
                          "chembl_activity": "ChEMBL_activity", "chembl_targets": "ChEMBL_targets",
                          "chembl_url": "ChEMBL_url", "chembl_max_phase": "ChEMBL_max_phase"}
             for k in ("patent", "example", "source", "obs_mh", "calc_mh", "verified",
                       "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
                       "warhead_smiles", "linker_smiles", "poi_smiles", "linker_length",
-                      "warhead_mw", "linker_mw", "poi_mw", "inchikey",
+                      "warhead_mw", "linker_mw", "poi_mw",
+                      "warhead_logp", "warhead_hbd", "warhead_hba", "warhead_tpsa",
+                      "warhead_heavy", "warhead_inchikey", "inchikey",
                       "mw", "logp", "hbd", "hba", "tpsa", "activity_str",
                       "activity_category", "chembl_id", "chembl_activity",
                       "chembl_targets", "chembl_url", "chembl_max_phase"):
@@ -712,7 +737,9 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
                "activity", "activity grade", "warhead SMILES", "linker SMILES",
                "linker length", "InChIKey", "ChEMBL id", "ChEMBL activity",
                "ChEMBL targets", "ChEMBL max phase", "ChEMBL url", "POI SMILES",
-               "warhead MW", "linker MW", "POI MW"]
+               "warhead MW", "linker MW", "POI MW",
+               "warhead cLogP", "warhead HBD", "warhead HBA", "warhead TPSA",
+               "warhead heavy", "warhead InChIKey"]
     ws.append(headers)
     draw = with_images
     if draw:
@@ -741,6 +768,9 @@ def write_xlsx(rows: list[dict], path, with_images: bool = True) -> int:
         ws.cell(i, 27, r.get("chembl_url", "")); ws.cell(i, 28, r.get("poi_smiles", ""))
         ws.cell(i, 29, r.get("warhead_mw")); ws.cell(i, 30, r.get("linker_mw"))
         ws.cell(i, 31, r.get("poi_mw"))
+        ws.cell(i, 32, r.get("warhead_logp")); ws.cell(i, 33, r.get("warhead_hbd"))
+        ws.cell(i, 34, r.get("warhead_hba")); ws.cell(i, 35, r.get("warhead_tpsa"))
+        ws.cell(i, 36, r.get("warhead_heavy")); ws.cell(i, 37, r.get("warhead_inchikey", ""))
         if draw:
             m = Chem.MolFromSmiles(r["smiles"])
             if m is not None:

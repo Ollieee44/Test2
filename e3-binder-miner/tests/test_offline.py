@@ -1206,6 +1206,29 @@ def test_decompose_warhead_linker():
     assert dc and dc["warhead_e3"] == "CRBN"
 
 
+def test_analyse_exports_e3_binder_properties():
+    """The E3 recruiter fragment is profiled on its own -- not just SMILES + MW but
+    its own cLogP / HBD / HBA / TPSA / heavy-atom count and InChIKey -- and those
+    survive into the exported per-structure rows. Gated on RDKit."""
+    from e3miner import chem, reconstruct as rc
+    if not chem.HAVE_RDKIT:
+        return
+    crbn = "O=C1CCC(N2C(=O)c3cccc(OCCCCCCNC(=O)Cc4ccccc4)c3C2=O)C(=O)N1"
+    a = rc._analyse(crbn)
+    assert a.get("recruiter_e3") == "CRBN" and a.get("warhead_smiles")
+    # the full E3-binder-alone profile is present and numeric (previously only MW)
+    for k in ("warhead_mw", "warhead_logp", "warhead_hbd", "warhead_hba",
+              "warhead_tpsa", "warhead_heavy"):
+        assert isinstance(a.get(k), (int, float)), k
+    assert len(a.get("warhead_inchikey", "").split("-")) == 3        # InChIKey shape
+    assert a["warhead_mw"] < a["mw"]                                 # fragment < whole
+    # and they survive export_rows (the path feeding csv/xlsx/sdf)
+    rows = rc.export_rows([("TESTPAT", {"results": [
+        {**a, "example": "Example 1", "smiles": crbn}]})])
+    assert rows and rows[0]["warhead_tpsa"] == a["warhead_tpsa"]
+    assert rows[0]["warhead_inchikey"] == a["warhead_inchikey"]
+
+
 def test_decompose_regions_three_way():
     """A degrader partitions into three atom-disjoint regions -- E3 warhead,
     linker and POI ligand -- each with a fragment SMILES and MW/TPSA/etc, and the

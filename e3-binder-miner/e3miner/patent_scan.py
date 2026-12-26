@@ -624,6 +624,9 @@ def main(argv=None) -> int:
             cols = ["patent", "example", "source", "obs_mh", "calc_mh", "verified",
                     "stereo_kept", "recruiter_e3", "warhead", "warhead_tier",
                     "linker_length", "mw", "logp", "hbd", "hba", "tpsa",
+                    # E3-binder-alone profile (the recruiter fragment on its own)
+                    "warhead_smiles", "warhead_mw", "warhead_logp", "warhead_hbd",
+                    "warhead_hba", "warhead_tpsa", "warhead_heavy", "warhead_inchikey",
                     "activity_str", "activity_category", "inchikey", "chembl_id",
                     "chembl_activity", "chembl_targets", "chembl_max_phase", "smiles"]
             with (out / "reconstructions.csv").open("w", newline="", encoding="utf-8") as fh:
